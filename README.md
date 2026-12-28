@@ -21,6 +21,20 @@ driver** (`MOTOR_OUTPUT` is `MOTOR_HW039`). Change that setting before using two
 The navigation logic has unit tests, but the current firmware has not yet been tested on the water,
 and the present wiring and motor output still need a full hardware check.
 
+## Requirements
+
+[docs/requirements.md](docs/requirements.md) is the original requirements document, dated 23 December
+2026. The IDs in the code comments, such as NAV-5, refer to it. Later decisions changed some of it,
+and where they differ this README describes the boat as it is now:
+
+- **Added:** joystick, hold, return home on request, pond covering, simulated GPS and logs. The
+  document lists the first three as out of scope.
+- **Hardware:** a standard ESP32-WROOM board with different pins, the BNO085 on I2C instead of SPI,
+  and two more motor options: FSESC over PWM and the HW-039.
+- **Dashboard:** HTTP requests instead of a WebSocket, a plain grid instead of map tiles, and up to
+  150 waypoints instead of 20. The boat returns home after the last waypoint unless told otherwise.
+- **Lost connection:** returning home is the default, but Setup can change it.
+
 ## Quick start
 
 You need [PlatformIO](https://platformio.org/) (the VS Code extension or the `pio` command) and a
@@ -248,6 +262,7 @@ The unit tests run on the PC and need gcc: `pio test -e native`.
 
 | Path | Contents |
 | --- | --- |
+| `docs` | Requirements document |
 | `include/config.h` | Pins, motor driver choice, timing and simulation settings |
 | `lib/boatcore` | Navigation, PID, heading, GPS protocol and JSON commands; no hardware code |
 | `src` | Tasks, sensors, motors, web server, saved settings |
