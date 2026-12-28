@@ -1,0 +1,15 @@
+#include <ESP32Servo.h>
+
+Servo motor;
+
+void setup() {
+  motor.setPeriodHertz(50);
+  motor.attach(22, 1000, 2000);   // left motor; right motor is 27
+}
+
+void loop() {
+  motor.writeMicroseconds(1500); delay(5000);  // centre
+  motor.writeMicroseconds(1000); delay(5000);  // minimum
+  motor.writeMicroseconds(1500); delay(5000);  // centre
+  motor.writeMicroseconds(2000); delay(5000);  // maximum
+}

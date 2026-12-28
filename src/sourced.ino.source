@@ -1,0 +1,1594 @@
+// ============================================================
+//  MCL AUTONOMOUS BOAT â€” ESP32 Freenove WROVER
+//  Maker Creation Lab â€” Boat v4
+//
+//  CHANGES FROM V3:
+//   - Removed servo, scan engine, TOF, ultrasonic (boat only)
+//   - TOF just stops and waits if object detected, resumes when clear
+//   - INA219 RTH requires 10 consecutive low readings (no false triggers)
+//   - MPU6050 calibration on boot + dual filter:
+//       slow filter (0.97) for nav/capsize â€” ignores waves
+//       fast filter (0.3)  for wave logging â€” captures motion
+//   - Capsize requires 45deg held for 500ms not single reading
+//   - turnToHeading() removed from bearing update loop (was blocking)
+//   - Boat turns to face waypoint ONCE on arrival, then driveWithHeading
+//   - Anchor hold properly stops motors when within radius
+//   - WiFi reconnection fixed
+//   - Heartbeat watchdog â€” stops motors if web joystick goes silent
+//   - GPS speed sanity check (ignore >15 km/h on foam boat)
+//   - Waypoint slowdown within 5m of arrival
+//   - RC signal lost handling
+// ============================================================
+
+#include <Wire.h>
+#include <ESP32Servo.h>
+#include <Adafruit_INA219.h>
+#include <Adafruit_VL53L0X.h>
+#include <TinyGPSPlus.h>
+#include <HardwareSerial.h>
+#include <U8g2lib.h>
+#include <math.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <WebSocketsServer.h>
+#include <ArduinoJson.h>
+#include "html_page.h"
+#include <Adafruit_NeoPixel.h>
+#include <time.h>   // NTP time sync â€” built into ESP32 Arduino core
+
+// ============================================================
+//  WIFI
+// ============================================================
+const char* WIFI_SSID     = "WIFI";
+const char* WIFI_PASSWORD = "PASSWORD";
+
+// ============================================================
+//  TUNING
+// ============================================================
+#define LEFT_TRIM             0
+#define RIGHT_TRIM            0
+#define ESC_MIN_REVERSE       30
+#define ESC_NEUTRAL           90
+#define ESC_CRAWL             107
+#define ESC_SLOW_FWD          112
+#define ESC_FORWARD           118   // <-- NORMAL CRUISING SPEED (PWM/servo-write value, 0-180). Adjust this to change how fast the boat drives during autonomous nav.
+#define ESC_MAX_FORWARD       150   // MUST stay symmetric with ESC_MIN_REVERSE around ESC_NEUTRAL â€”
+                                     // (ESC_NEUTRAL-ESC_MIN_REVERSE) should equal (ESC_MAX_FORWARD-ESC_NEUTRAL).
+                                     // Break that symmetry and a centered stick no longer maps to true
+                                     // neutral (it'll creep), and forward/reverse won't have equal power.
+                                     // Currently: 90-30=60 below, 150-90=60 above. Keep it that way if
+                                     // you ever change one of these three numbers.
+#define TURN_POWER            22
+
+// COMPASS â€” EMA filter
+#define HEADING_FILTER        0.88f   // higher = smoother on water
+#define HEADING_KP_DEFAULT    0.45f   // proportional â€” immediate response to error
+#define HEADING_KI_DEFAULT    0.02f   // integral â€” cancels steady drift from wind/current
+#define HEADING_KD_DEFAULT    0.15f   // derivative â€” damps oscillation/overshoot
+#define HEADING_I_MAX         15.0f   // integral clamp (anti-windup)
+#define HEADING_DEADBAND      4.0f
+#define MAX_HEADING_CORRECT   10
+
+// Live-tunable copies of the gains above â€” these are what actually get used.
+// Adjust from the dashboard's PID Tuning card while testing; the #define
+// values above are just the defaults on boot.
+float headingKp=HEADING_KP_DEFAULT;
+float headingKi=HEADING_KI_DEFAULT;
+float headingKd=HEADING_KD_DEFAULT;
+bool  pidEnabled=true; // dashboard toggle â€” off drives straight with zero heading correction
+
+// GPS NAV
+#define WAYPOINT_ARRIVAL_M    3.0
+#define WAYPOINT_SLOWDOWN_M   6.0     // slow down within this distance
+#define GPS_BEARING_UPDATE_MS 1500    // how often to recalculate bearing
+#define GPS_MAX_PLAUSIBLE_KMH 25.0f   // sanity ceiling for GPS speed â€” bump this up if your
+                                      // air-motor setup genuinely exceeds it; was 15 for underwater props
+
+// ANCHOR HOLD
+#define ANCHOR_HOLD_RADIUS_M  2.5
+#define ANCHOR_DRAG_ALARM_M   10.0
+
+// GEOFENCE
+#define GEOFENCE_RADIUS_M     100.0
+
+// BATTERY â€” 2S LiPo (7.4V nominal, 8.4V full, ~3.3V/cell absolute floor)
+// requires consecutive readings to trigger RTH
+#define BATTERY_LOW_VOLTAGE   6.6f   // 3.3V/cell â€” 0% floor for the percentage readout
+#define BATTERY_FULL_VOLTAGE  8.4f   // 4.2V/cell â€” fully charged
+#define BATTERY_RTH_VOLTAGE   7.2f   // 3.6V/cell â€” low-battery WARNING threshold (no longer triggers RTH,
+                                      // see safetyChecks() below). If this is firing even on a full
+                                      // battery, it's almost certainly voltage sag under motor load â€”
+                                      // the INA219 reads bus voltage in real time, and a 2S pack
+                                      // genuinely dips under heavy current draw even when well charged.
+                                      // Watch the real [ALERT] voltage in Serial while driving before
+                                      // deciding whether 7.2V is actually too tight for your hardware.
+                                      // To bring back auto-RTH on low battery, restore the
+                                      // returningHome=true lines in safetyChecks() that were removed here.
+#define BATTERY_RTH_COUNT     10     // must be low for this many readings
+
+// OBSTACLE (TOF only â€” stops and waits)
+#define OBSTACLE_STOP_CM      0
+#define OBSTACLE_CLEAR_CM     0    // must be clear before resuming
+
+// LEAK SENSOR
+#define LEAK_THRESHOLD        500
+#define LEAK_ALARM_THRESHOLD  800
+
+// CAPSIZE â€” must hold for 500ms not just one reading
+#define CAPSIZE_ROLL_DEG      45.0f
+#define CAPSIZE_HOLD_MS       500
+
+// IMU FILTERS
+#define IMU_FILTER_SLOW       0.97f  // for capsize/nav â€” ignores waves
+#define IMU_FILTER_FAST       0.10f  // for artificial horizon â€” was 0.30 (70% new-sample weight),
+                                      // still felt laggy; now 90% weight to each new reading â€”
+                                      // converges in ~1-2 sensor reads instead of 2-3
+
+// IMU CALIBRATION
+#define IMU_BOOT_COUNTDOWN_S   10    // seconds to hold still before boot calibration
+#define IMU_RECAL_COUNTDOWN_S  5     // seconds to hold still before a manual recalibration
+
+// WAVE ROUGHNESS (RMS of accelerometer magnitude, scaled to a 0-5 index)
+#define ROUGHNESS_WINDOW       50    // samples in RMS window (~2s at 25Hz sensor rate)
+#define ROUGHNESS_RMS_MAX      0.35f // accel RMS (g) that maps to roughness score 5 â€” tune for your hull
+
+// NTP TIME SYNC â€” free, no API key, syncs once WiFi connects
+#define NTP_SERVER            "pool.ntp.org"
+#define NTP_GMT_OFFSET_SEC    0       // set to your timezone offset in seconds (e.g. -18000 for EST)
+#define NTP_DAYLIGHT_OFFSET_SEC 0     // set to 3600 if your timezone observes DST
+
+// MAGNETIC DECLINATION â€” GPS bearings are true north, but a compass reads
+// magnetic north, and the two differ by several degrees depending on
+// location (and drift slowly year to year). Without this, the boat
+// steers a consistent number of degrees off from every waypoint bearing.
+// East declination = positive, West = negative.
+// Default below is Toronto, ON (~10.1 deg W as of 2026) â€” RECALCULATE
+// for wherever you actually launch: https://www.ngdc.noaa.gov/geomag/calculators/magcalc.shtml
+#define DECLINATION_DEG      -10.1f
+
+// RC â€” reading pipeline is: raw pulseIn() -> glitch rejection (readRCChannel,
+// holds last good value on a bad/timed-out read) -> light smoothing on the
+// drive channels only -> deadband -> mapped to ESC range. Mode/RTH/e-stop/
+// anchor channels skip smoothing entirely so they stay instant.
+#define RC_TIMEOUT_US         25000
+#define RC_MID                1500
+#define RC_DEADBAND           50
+#define RC_HIGH               1700
+#define RC_LOW                1300
+#define RC_PWM_MIN            1000   // full-deflection low end â€” retune once your transmitter's
+#define RC_PWM_MAX            2000   // travel/end-point settings are dialed in; one place to edit
+#define RC_SIGNAL_LOST_MS     500    // assume lost if no valid reading
+#define RC_SMOOTHING          0.5f   // weight given to each new throttle/steering reading â€”
+                                     // higher = snappier/less smoothing. Cheap transmitters add
+                                     // frame-to-frame jitter even on otherwise-valid readings;
+                                     // this quiets it without adding noticeable control lag.
+
+// HEARTBEAT â€” web joystick stops if silent
+#define JOYSTICK_TIMEOUT_MS   500
+
+#define MAX_WAYPOINTS         20
+#define MAX_TRAIL_POINTS      300
+#define MAX_POI               10
+
+// ============================================================
+//  PINS
+// ============================================================
+#define ESC_LEFT_PIN    13
+#define ESC_RIGHT_PIN   23
+#define I2C_SDA         21
+#define I2C_SCL         22
+#define GPS_RX_PIN      18
+#define GPS_TX_PIN      19
+#define GPS_BAUD        9600
+#define LEAK_PIN        34
+#define RUNNING_LIGHT   2
+#define NEOPIXEL_PIN    4       // NeoPixel ring data pin
+#define NEOPIXEL_COUNT  8       // 8 LED ring
+#define NAV_BRIGHTNESS  200      // 0-255
+
+// RC PINS
+#define RC_CH1_PIN    14   // THROTTLE â€” physically wired here (swapped from GPIO 14 to match reality)
+#define RC_CH2_PIN    27   // STEERING â€” physically wired here (swapped from GPIO 27 to match reality)
+#define RC_CH3_PIN    26
+#define RC_CH4_PIN    25
+#define RC_CH5_PIN    15
+#define RC_CH6_PIN    5
+
+// Custom HotRC throttle calibration defines
+#define RC_THRES_THROTTLE_MIN       1400 // Full Forward PWM pulse (us)
+#define RC_THRES_THROTTLE_MID       1500 // Neutral PWM pulse (us)
+#define RC_THRES_THROTTLE_MAX       1600 // Full Reverse PWM pulse (us)
+#define RC_THROTTLE_DEADBAND_NARROW 25   // Narrow deadband for compressed throttle throw
+
+// ============================================================
+//  OBJECTS
+// ============================================================
+Servo            escLeft, escRight;
+Adafruit_INA219  ina219;
+Adafruit_VL53L0X tof = Adafruit_VL53L0X();
+TinyGPSPlus      gps;
+HardwareSerial   gpsSerial(2);
+U8G2_SH1106_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
+
+bool oled_ok=false, ina219_ok=false, mpu_ok=false, compass_ok=false, tof_ok=false;
+Adafruit_NeoPixel navRing(NEOPIXEL_COUNT, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
+WebServer        webServer(80);
+WebSocketsServer wsServer(81);
+
+// ============================================================
+//  INA219 â€” Power Monitor  
+//  Requires BATTERY_RTH_COUNT consecutive low readings before RTH
+// ============================================================
+float battVoltage=0, battCurrent=0, battPower=0, battPercent=0;
+int   battLowCount=0;
+
+void ina219Init() {
+  if(!ina219.begin()){Serial.println("[INA219] FAIL"); return;}
+  ina219_ok=true; Serial.println("[INA219] OK");
+}
+
+void readINA219() {
+  if(!ina219_ok) return;
+  float v = ina219.getBusVoltage_V();
+  float i = ina219.getCurrent_mA();
+
+  // Sanity check â€” ignore obviously bad readings
+  if(v < 0.5f || v > 20.0f) return;  // bad reading
+  if(i < -100.0f) return;             // disconnected
+
+  battVoltage = v;
+  battCurrent = i;
+  battPower   = ina219.getPower_mW();
+  battPercent = constrain(
+    (battVoltage - BATTERY_LOW_VOLTAGE) / (BATTERY_FULL_VOLTAGE - BATTERY_LOW_VOLTAGE) * 100.0f,
+    0.0f, 100.0f
+  );
+
+  // Count consecutive low voltage readings
+  if(battVoltage < BATTERY_RTH_VOLTAGE) battLowCount++;
+  else battLowCount = 0;
+}
+
+bool isBatteryLow() { return (battLowCount >= BATTERY_RTH_COUNT); }
+
+// ============================================================
+//  MPU6050 â€” IMU with calibration + dual filter
+// ============================================================
+#define MPU6050_ADDR 0x68
+
+float roll=0, pitch=0;
+float rollFast=0, pitchFast=0;     // fast filter for the artificial horizon display
+float rollSlow=0, pitchSlow=0;     // slow filter for capsize/nav
+float accX=0, accY=0, accZ=0;
+float gyroX=0, gyroY=0, gyroZ=0;
+
+// Calibration offsets (measured on boot with boat still)
+float accXOffset=0, accYOffset=0, accZOffset=0;
+float gyroXOffset=0, gyroYOffset=0, gyroZOffset=0;
+bool mpuCalibrated=false;
+
+// IMU calibration countdown state â€” surfaced to OLED + dashboard
+bool imuCalibrating=false;
+int  imuCalSecondsLeft=0;
+bool wsRunning=false; // true once setupWebServer() has run, so we know it's safe to pump the servers
+
+// Compass mounting offset â€” corrects for the physical rotation of the
+// sensor on the hull (e.g. wires facing backward). Set by alignToNorth(),
+// separate from DECLINATION_DEG which corrects for Earth's magnetic
+// field instead of the sensor's physical mounting.
+float compassMountOffset=0;
+
+void mpu6050Init() {
+  Wire.beginTransmission(MPU6050_ADDR);
+  Wire.write(0x6B); Wire.write(0x00); // wake up
+  if(Wire.endTransmission()!=0){Serial.println("[MPU6050] FAIL"); return;}
+  Wire.beginTransmission(MPU6050_ADDR); Wire.write(0x1C); Wire.write(0x00); Wire.endTransmission(); // Â±2g
+  Wire.beginTransmission(MPU6050_ADDR); Wire.write(0x1B); Wire.write(0x00); Wire.endTransmission(); // Â±250deg/s
+  Wire.beginTransmission(MPU6050_ADDR); Wire.write(0x1A); Wire.write(0x05); Wire.endTransmission(); // DLPF 10Hz
+  mpu_ok=true; Serial.println("[MPU6050] OK");
+}
+
+void calibrateMPU6050() {
+  if(!mpu_ok) return;
+  Serial.println("[MPU6050] Calibrating â€” keep boat still...");
+  float axSum=0,aySum=0,azSum=0,gxSum=0,gySum=0,gzSum=0;
+  int samples=200;
+  for(int i=0;i<samples;i++){
+    Wire.beginTransmission(MPU6050_ADDR); Wire.write(0x3B);
+    Wire.endTransmission(false); Wire.requestFrom(MPU6050_ADDR,14);
+    if(Wire.available()<14){delay(5);continue;}
+    axSum+=((Wire.read()<<8)|Wire.read())/16384.0f;
+    aySum+=((Wire.read()<<8)|Wire.read())/16384.0f;
+    azSum+=((Wire.read()<<8)|Wire.read())/16384.0f;
+    Wire.read();Wire.read(); // skip temp
+    gxSum+=((Wire.read()<<8)|Wire.read())/131.0f;
+    gySum+=((Wire.read()<<8)|Wire.read())/131.0f;
+    gzSum+=((Wire.read()<<8)|Wire.read())/131.0f;
+    delay(5);
+  }
+  accXOffset=axSum/samples;
+  accYOffset=aySum/samples;
+  accZOffset=(azSum/samples)-1.0f; // remove gravity
+  gyroXOffset=gxSum/samples;
+  gyroYOffset=gySum/samples;
+  gyroZOffset=gzSum/samples;
+  mpuCalibrated=true;
+  Serial.printf("[MPU6050] Cal: AX=%.3f AY=%.3f AZ=%.3f GX=%.2f GY=%.2f GZ=%.2f\n",
+    accXOffset,accYOffset,accZOffset,gyroXOffset,gyroYOffset,gyroZOffset);
+}
+
+void readMPU6050() {
+  if(!mpu_ok) return;
+  Wire.beginTransmission(MPU6050_ADDR); Wire.write(0x3B);
+  if(Wire.endTransmission(false)!=0) return;
+  Wire.requestFrom(MPU6050_ADDR,14);
+  if(Wire.available()<14) return;
+
+  float ax=((Wire.read()<<8)|Wire.read())/16384.0f - accXOffset;
+  float ay=((Wire.read()<<8)|Wire.read())/16384.0f - accYOffset;
+  float az=((Wire.read()<<8)|Wire.read())/16384.0f - accZOffset;
+  Wire.read();Wire.read(); // skip temp
+  gyroX=((Wire.read()<<8)|Wire.read())/131.0f - gyroXOffset;
+  gyroY=((Wire.read()<<8)|Wire.read())/131.0f - gyroYOffset;
+  gyroZ=((Wire.read()<<8)|Wire.read())/131.0f - gyroZOffset;
+
+  // Export raw acceleration (used by wave roughness RMS calc below)
+  accX=ax; accY=ay; accZ=az;
+
+  // Raw roll/pitch from accelerometer
+  float rawRoll  = atan2(ay,az)*180.0f/PI;
+  float rawPitch = atan2(-ax,sqrt(ay*ay+az*az))*180.0f/PI;
+
+  // Slow filter â€” for capsize detection and nav, ignores waves
+  rollSlow  += (1.0f-IMU_FILTER_SLOW)*(rawRoll  - rollSlow);
+  pitchSlow += (1.0f-IMU_FILTER_SLOW)*(rawPitch - pitchSlow);
+
+  // Fast filter â€” kept for reference/telemetry, not used for roughness anymore
+  rollFast  += (1.0f-IMU_FILTER_FAST)*(rawRoll  - rollFast);
+  pitchFast += (1.0f-IMU_FILTER_FAST)*(rawPitch - pitchFast);
+
+  // Export slow filtered values for nav/capsize
+  roll  = rollSlow;
+  pitch = pitchSlow;
+
+  updateWaveRoughness();
+}
+
+// ============================================================
+//  WAVE ROUGHNESS â€” RMS of accelerometer movement
+//  Replaces the old wave-height estimate, which was too
+//  inaccurate on a foam hull. RMS of acceleration deviation
+//  from 1g is a much more honest measure of chop, scaled to
+//  a simple 0-5 index for logging.
+// ============================================================
+float accMagSqBuffer[ROUGHNESS_WINDOW]={0};
+int   accMagIndex=0;
+int   accMagFilled=0;
+
+void updateWaveRoughness() {
+  // Deviation of acceleration magnitude from 1g (still water = ~0)
+  float accMag = sqrt(accX*accX + accY*accY + accZ*accZ) - 1.0f;
+  accMagSqBuffer[accMagIndex] = accMag*accMag;
+  accMagIndex = (accMagIndex+1) % ROUGHNESS_WINDOW;
+  if(accMagFilled < ROUGHNESS_WINDOW) accMagFilled++;
+}
+
+// Returns a continuous 0.0-5.0 roughness score
+float getWaveRoughnessScore() {
+  if(accMagFilled==0) return 0.0f;
+  float sumSq=0;
+  for(int i=0;i<accMagFilled;i++) sumSq+=accMagSqBuffer[i];
+  float rms=sqrt(sumSq/accMagFilled);
+  return constrain(rms/ROUGHNESS_RMS_MAX*5.0f, 0.0f, 5.0f);
+}
+
+// Human-readable bucket for the score
+String getWaveRoughnessLabel(float score) {
+  if(score<1.0f) return "CALM";
+  if(score<2.0f) return "LIGHT";
+  if(score<3.0f) return "MODERATE";
+  if(score<4.0f) return "ROUGH";
+  return "VERY ROUGH";
+}
+
+// ============================================================
+//  LEAK SENSOR
+// ============================================================
+int  leakValue=0;
+bool leakDetected=false;
+
+void readLeak() {
+  leakValue=analogRead(LEAK_PIN);
+  leakDetected=(leakValue>LEAK_THRESHOLD);
+}
+
+// ============================================================
+//  TOF â€” VL53L0X, stops and waits, no scan
+// ============================================================
+bool obstacleBlocking=false;
+
+void tofInit() {
+  if(!tof.begin()){Serial.println("[TOF] FAIL"); return;}
+  tof_ok=true; Serial.println("[TOF] OK (VL53L0X)");
+}
+
+float readTOF() {
+  if(!tof_ok) return 999;
+  VL53L0X_RangingMeasurementData_t measure;
+  tof.rangingTest(&measure, false);
+  if(measure.RangeStatus==4) return 999; // 4 = out of range/no target
+  return constrain(measure.RangeMilliMeter/10.0f, 0.0f, 400.0f); // mm -> cm
+}
+
+void checkObstacle(float dist) {
+  if(dist < OBSTACLE_STOP_CM && !obstacleBlocking) {
+    obstacleBlocking=true;
+   escLeft.write(ESC_NEUTRAL); escRight.write(ESC_NEUTRAL);
+    setStatus("OBSTACLE","Object detected â€” waiting");
+    Serial.printf("[OBS] Obstacle at %.0fcm â€” stopped\n",dist);
+  } else if(dist > OBSTACLE_CLEAR_CM && obstacleBlocking) {
+    obstacleBlocking=false;
+    Serial.println("[OBS] Path clear â€” resuming");
+  }
+}
+
+// ============================================================
+//  STATE
+// ============================================================
+struct BoatStatus {
+  float  tof=999, heading=0;
+  int    frustration=0;
+  bool   gpsValid=false;
+  double gpsLat=0, gpsLng=0;
+  float  gpsSpeed=0, gpsAlt=0;
+  int    gpsSats=0;
+  float  voltage=0, current=0, power=0, battPct=0;
+  float  roll=0, pitch=0;
+  int    leakVal=0;
+  bool   leakAlert=false;
+  bool   anchorHold=false;
+  bool   patrolMode=false;
+  bool   geofenceOn=false;
+  float  geofenceRadius=GEOFENCE_RADIUS_M;
+  bool   capsizeAlert=false;
+  bool   lowBattAlert=false;
+  String state="BOOT", thought="Starting...";
+  bool   emergency=false, manualMode=false, navigating=false;
+  int    currentWP=0;
+  float  wpDist=0, wpBearing=0, wpETA=-1; // wpETA in seconds, -1 = unknown (speed ~0)
+  double anchorLat=0, anchorLng=0;
+  float  anchorDrift=0;
+};
+BoatStatus status;
+
+int  joyX=0, joyY=0;
+bool newJoyCommand=false;
+int  wsClientCount=0;
+unsigned long lastJoyCommand=0;  // heartbeat watchdog
+
+// RC state
+int  rcCh1=0,rcCh2=0,rcCh3=0,rcCh4=0,rcCh5=0,rcCh6=0;
+float smoothThrottle=RC_MID, smoothSteering=RC_MID; // smoothed versions of rcCh1/rcCh2, drive-only
+bool rcConnected=false;
+bool rcRthTriggered=false, rcAnchorTriggered=false, rcEmergencyTriggered=false;
+unsigned long lastRcRead=0, lastRcValid=0;
+
+struct GpsPoint { double lat; double lng; };
+GpsPoint trailPoints[MAX_TRAIL_POINTS];
+int      trailCount=0;
+GpsPoint waypoints[MAX_WAYPOINTS];
+int      waypointCount=0;
+int      currentWP=0;
+GpsPoint homePos={0,0};
+bool     homeSet=false, returningHome=false;
+
+struct POI { double lat; double lng; String label; };
+POI  poiList[MAX_POI];
+int  poiCount=0;
+
+GpsPoint mobPoint={0,0};
+bool     mobActive=false;
+
+double   anchorLat=0, anchorLng=0;
+bool     anchorSet=false;
+
+float    geofenceRadius=GEOFENCE_RADIUS_M;
+bool     geofenceOn=false;
+bool     patrolMode=false;
+
+float    targetHeading=-1;
+float    filteredHeading=-1;
+
+// Capsize timer
+unsigned long capsizeStartMs=0;
+
+// Forward declarations
+void setStatus(String state, String thought);
+void stopMotors();
+
+// ============================================================
+//  RC RECEIVER
+// ============================================================
+// Reads one PWM channel with basic glitch rejection. A single bad or
+// timed-out pulseIn() reading (0, or wildly out of range) is ignored
+// rather than fed straight into motor/safety logic â€” the channel just
+// holds its last known-good value until a plausible reading returns.
+// This matters most on the drive channels: without it, one dropped
+// pulse reading as 0 would momentarily command a hard reverse spike.
+int readRCChannel(int pin, int previous, bool *wasValid=nullptr) {
+  int v = pulseIn(pin, HIGH, RC_TIMEOUT_US);
+  bool ok = (v>900 && v<2100);
+  if(wasValid) *wasValid=ok;
+  return ok ? v : previous;
+}
+
+// Custom bounds for HotRC channel outputs
+#define RC_THRES_THROTTLE_MIN 1400 // Full Forward
+#define RC_THRES_THROTTLE_MID 1500 // Center Neutral
+#define RC_THRES_THROTTLE_MAX 1600 // Full Reverse
+#define RC_THROTTLE_DEADBAND_NARROW 25 // Tight deadband for narrow 100us range
+
+void readRC() {
+  extern bool   gpsValid;
+  extern double gpsLat, gpsLng;
+
+  bool ch1Valid;
+  rcCh1 = readRCChannel(RC_CH1_PIN, rcCh1, &ch1Valid);
+  rcCh2 = readRCChannel(RC_CH2_PIN, rcCh2);
+  rcCh3 = readRCChannel(RC_CH3_PIN, rcCh3);
+  rcCh4 = readRCChannel(RC_CH4_PIN, rcCh4);
+  rcCh5 = readRCChannel(RC_CH5_PIN, rcCh5);
+  rcCh6 = readRCChannel(RC_CH6_PIN, rcCh6);
+
+  if(ch1Valid) lastRcValid = millis();
+
+  // Smooth raw input channels
+  smoothThrottle += RC_SMOOTHING * (rcCh1 - smoothThrottle);
+  smoothSteering += RC_SMOOTHING * (rcCh2 - smoothSteering);
+
+  rcConnected = (millis() - lastRcValid < RC_SIGNAL_LOST_MS);
+  if(!rcConnected) return;
+
+  // CH3 â€” Mode switch
+  if(rcCh3 > RC_HIGH){
+    if(!status.manualMode){
+      status.manualMode = true; status.navigating = false; returningHome = false;
+      setStatus("RC", "RC Manual control");
+    }
+  } else if(rcCh3 < RC_LOW){
+    if(status.manualMode){
+      status.manualMode = false; stopMotors();
+      setStatus("AUTO", "Auto mode engaged");
+    }
+  }
+
+  // CH4 â€” RTH
+  if(rcCh4 > RC_HIGH && !rcRthTriggered && homeSet){
+    rcRthTriggered = true; returningHome = true;
+    status.navigating = false; status.anchorHold = false; status.manualMode = false;
+    setStatus("HOME", "RC RTH triggered");
+  }
+  if(rcCh4 < RC_LOW) rcRthTriggered = false;
+
+  // CH5 â€” Emergency stop
+  if(rcCh5 > RC_HIGH && !rcEmergencyTriggered){
+    rcEmergencyTriggered = true; status.emergency = true;
+    status.manualMode = false; stopMotors();
+    setStatus("STOP", "RC Emergency Stop!");
+  }
+  if(rcCh5 < RC_LOW){ rcEmergencyTriggered = false; status.emergency = false; }
+
+  // CH6 â€” Anchor toggle
+  if(rcCh6 > RC_HIGH && !rcAnchorTriggered && gpsValid){
+    rcAnchorTriggered = true;
+    if(!status.anchorHold){
+      anchorLat = gpsLat; anchorLng = gpsLng; anchorSet = true;
+      status.anchorHold = true; status.navigating = false;
+      setStatus("ANCHOR", "RC Anchor dropped");
+    } else {
+      status.anchorHold = false; anchorSet = false;
+      setStatus("IDLE", "RC Anchor lifted");
+    }
+  }
+  if(rcCh6 < RC_LOW) rcAnchorTriggered = false;
+
+  // ------------------------------------------------------------------
+  // CUSTOM HOT-RC THROTTLE & STEERING MIXING
+  // ------------------------------------------------------------------
+  if(status.manualMode && !status.emergency){
+    int rawThrottle = (int)smoothThrottle;
+    int rawSteering = (int)smoothSteering;
+
+    // Apply neutral deadbands
+    if(abs(rawThrottle - RC_THRES_THROTTLE_MID) < RC_THROTTLE_DEADBAND_NARROW) rawThrottle = RC_THRES_THROTTLE_MID;
+    if(abs(rawSteering - RC_MID) < RC_DEADBAND) rawSteering = RC_MID;
+
+    // Normalize THROTTLE: Reversed mapping (1400 = +100%, 1600 = -100%)
+    float normThrottle = 0.0f;
+    if(rawThrottle < RC_THRES_THROTTLE_MID) {
+      normThrottle = (float)(RC_THRES_THROTTLE_MID - rawThrottle) / (RC_THRES_THROTTLE_MID - RC_THRES_THROTTLE_MIN) * 100.0f;
+    } else if(rawThrottle > RC_THRES_THROTTLE_MID) {
+      normThrottle = -(float)(rawThrottle - RC_THRES_THROTTLE_MID) / (RC_THRES_THROTTLE_MAX - RC_THRES_THROTTLE_MID) * 100.0f;
+    }
+    normThrottle = constrain(normThrottle, -100.0f, 100.0f);
+
+    // Normalize STEERING: Standard mapping (1000 = -100%, 2000 = +100%)
+    float normSteering = constrain((float)(rawSteering - RC_MID) / (RC_MID - RC_PWM_MIN) * 100.0f, -100.0f, 100.0f);
+
+    // Differential mixing
+    float leftCmd  = normThrottle + normSteering;
+    float rightCmd = normThrottle - normSteering;
+
+    // Keep outputs proportional if max limits are reached
+    float maxMag = max(abs(leftCmd), abs(rightCmd));
+    if(maxMag > 100.0f) {
+      leftCmd  = (leftCmd / maxMag) * 100.0f;
+      rightCmd = (rightCmd / maxMag) * 100.0f;
+    }
+
+    // Map outputs to ESC range [30, 150] with 90 neutral
+    int leftPWM  = ESC_NEUTRAL + (int)(leftCmd  * (ESC_MAX_FORWARD - ESC_NEUTRAL) / 100.0f);
+    int rightPWM = ESC_NEUTRAL + (int)(rightCmd * (ESC_MAX_FORWARD - ESC_NEUTRAL) / 100.0f);
+
+    setMotors(leftPWM, rightPWM);
+  }
+}
+
+// ============================================================
+//  COMPASS â€” EMA filter
+// ============================================================
+#define HMC5883L_ADDR 0x1E
+
+void compassInit() {
+  Wire.beginTransmission(HMC5883L_ADDR); Wire.write(0x00); Wire.write(0x70);
+  if(Wire.endTransmission()!=0){Serial.println("[COMPASS] FAIL"); return;}
+  Wire.beginTransmission(HMC5883L_ADDR); Wire.write(0x01); Wire.write(0x20); Wire.endTransmission();
+  Wire.beginTransmission(HMC5883L_ADDR); Wire.write(0x02); Wire.write(0x00); Wire.endTransmission();
+  compass_ok=true; Serial.println("[COMPASS] OK");
+}
+
+float compassRaw() {
+  if(!compass_ok) return 0;
+  Wire.beginTransmission(HMC5883L_ADDR); Wire.write(0x03);
+  if(Wire.endTransmission()!=0) return filteredHeading>=0?filteredHeading:0;
+  Wire.requestFrom(HMC5883L_ADDR,6);
+  if(Wire.available()<6) return filteredHeading>=0?filteredHeading:0;
+  int16_t x=(Wire.read()<<8)|Wire.read();
+  int16_t z=(Wire.read()<<8)|Wire.read();
+  int16_t y=(Wire.read()<<8)|Wire.read();
+  float h=atan2((float)y,(float)x)*180.0/PI;
+  if(h<0) h+=360.0;
+  h += DECLINATION_DEG + compassMountOffset; // magnetic->true heading, then correct for physical mounting angle
+  if(h<0) h+=360.0; if(h>=360.0) h-=360.0;
+  return h;
+}
+
+float compassHeading() {
+  float raw=compassRaw();
+  if(filteredHeading<0){filteredHeading=raw; return raw;}
+  float diff=raw-filteredHeading;
+  if(diff>180) diff-=360; if(diff<-180) diff+=360;
+  filteredHeading+=(1.0f-HEADING_FILTER)*diff;
+  if(filteredHeading>=360) filteredHeading-=360;
+  if(filteredHeading<0)    filteredHeading+=360;
+  return filteredHeading;
+}
+
+float headingError(float target, float current) {
+  float e=target-current;
+  if(e>180) e-=360; if(e<-180) e+=360;
+  return e;
+}
+
+// ============================================================
+//  HEADING PID
+//  P alone (the old approach) only ever reacts to *current* error,
+//  so a steady wind or current pushes the boat off course and it
+//  never fully corrects â€” it just settles into a constant offset.
+//  I accumulates that lingering error over time and cancels it.
+//  D looks at how fast the error is changing and pushes back
+//  against overshoot, so the boat doesn't oscillate side to side
+//  hunting for the heading.
+// ============================================================
+float headingIntegral=0;
+float headingPrevError=0;
+unsigned long headingPidLastMs=0;
+
+// Call whenever a heading is freshly locked (new waypoint leg,
+// manual heading-hold engaged) so old accumulated error doesn't
+// carry over and throw off the new leg.
+void resetHeadingPID() {
+  headingIntegral=0;
+  headingPrevError=0;
+  headingPidLastMs=millis();
+}
+
+int headingPID(float error) {
+  unsigned long now=millis();
+  float dt=(headingPidLastMs==0)?0.04f:(now-headingPidLastMs)/1000.0f;
+  if(dt<=0||dt>1.0f) dt=0.04f; // guard first call / a stall in the loop
+  headingPidLastMs=now;
+
+  headingIntegral=constrain(headingIntegral+error*dt,-HEADING_I_MAX,HEADING_I_MAX);
+  float derivative=(error-headingPrevError)/dt;
+  headingPrevError=error;
+
+  float output=headingKp*error + headingKi*headingIntegral + headingKd*derivative;
+  return constrain((int)output,-MAX_HEADING_CORRECT,MAX_HEADING_CORRECT);
+}
+
+// ============================================================
+//  MOTORS
+// ============================================================
+void setMotors(int l, int r) {
+  escLeft.write(constrain(l+LEFT_TRIM,   ESC_MIN_REVERSE, ESC_MAX_FORWARD));
+  escRight.write(constrain(r+RIGHT_TRIM, ESC_MIN_REVERSE, ESC_MAX_FORWARD));
+}
+void stopMotors()                    { escLeft.write(ESC_NEUTRAL); escRight.write(ESC_NEUTRAL); }
+void driveForward(int s=ESC_FORWARD) { setMotors(s,s); }
+
+// Heading hold â€” corrects drift while driving straight
+void driveWithHeading(int speed=ESC_FORWARD) {
+  if(!pidEnabled||!compass_ok||targetHeading<0){resetHeadingPID(); driveForward(speed); return;}
+  float error=headingError(targetHeading,compassHeading());
+  if(abs(error)<HEADING_DEADBAND){
+    headingIntegral*=0.9f; // bleed off slowly instead of snapping to zero â€” avoids a jolt on exit
+    driveForward(speed);
+    return;
+  }
+  int corr=headingPID(error);
+  setMotors(speed-corr+LEFT_TRIM, speed+corr+RIGHT_TRIM);
+}
+
+void lockHeading() {
+  for(int i=0;i<5;i++){compassHeading(); delay(10);}
+  targetHeading=compassHeading();
+  resetHeadingPID();
+  Serial.printf("[HDG] Locked %.0f\n",targetHeading);
+}
+
+// Compass guided turn â€” used once when arriving at waypoint
+// Feeds web server during turn so dashboard stays live
+void turnToHeading(float targetHdg) {
+  if(!compass_ok){
+    setMotors(ESC_NEUTRAL+TURN_POWER,ESC_NEUTRAL-TURN_POWER);
+    delay(400); stopMotors(); delay(200); return;
+  }
+  unsigned long start=millis();
+  unsigned long lastRcPoll=0;
+  while(millis()-start<5000){
+    // Keep RC and safety monitoring alive during this blocking turn.
+    // Without this, a mode-switch to manual, an emergency stop, a leak,
+    // or a capsize could go unnoticed for the full 5-second window â€”
+    // this was the root cause of the transmitter feeling unresponsive
+    // during autonomous nav, since a turn happens at the start of
+    // every waypoint leg.
+    if(millis()-lastRcPoll>=50){ readRC(); lastRcPoll=millis(); }
+    readLeak(); readMPU6050(); readINA219();
+    if(safetyChecks()){ stopMotors(); break; }             // capsize â€” hard stop
+    if(status.leakAlert||returningHome){ stopMotors(); break; } // leak/geofence just triggered RTH
+    if(status.emergency||status.manualMode){stopMotors(); break;}
+    float err=headingError(targetHdg,compassHeading());
+    if(abs(err)<HEADING_DEADBAND){stopMotors(); delay(200); break;}
+    int spd=constrain((int)(abs(err)*0.45f),8,TURN_POWER);
+    if(err>0) setMotors(ESC_NEUTRAL+spd,ESC_NEUTRAL-spd);
+    else      setMotors(ESC_NEUTRAL-spd,ESC_NEUTRAL+spd);
+    webServer.handleClient(); wsServer.loop();
+    delay(20);
+  }
+  stopMotors(); delay(300);
+}
+
+// ============================================================
+//  GPS
+// ============================================================
+double gpsLat=0,gpsLng=0;
+float  gpsSpeed=0,gpsAlt=0;
+int    gpsSats=0;
+bool   gpsValid=false;
+
+void updateGPS() {
+  while(gpsSerial.available()) gps.encode(gpsSerial.read());
+  gpsValid=gps.location.isValid()&&gps.location.age()<2000;
+  if(gpsValid){
+    gpsLat=gps.location.lat(); gpsLng=gps.location.lng();
+
+    // Speed sanity check â€” filters out GPS speed spikes/glitches
+    float rawSpeed=gps.speed.isValid()?gps.speed.kmph():0;
+    gpsSpeed=(rawSpeed<GPS_MAX_PLAUSIBLE_KMH)?rawSpeed:gpsSpeed; // keep last good value
+
+    gpsAlt=gps.altitude.isValid()?gps.altitude.meters():0;
+    gpsSats=gps.satellites.isValid()?gps.satellites.value():0;
+    if(!homeSet){homePos={gpsLat,gpsLng}; homeSet=true; Serial.println("[GPS] Home set");}
+    if(trailCount==0||abs(gpsLat-trailPoints[trailCount-1].lat)>0.00002||
+       abs(gpsLng-trailPoints[trailCount-1].lng)>0.00002){
+      if(trailCount<MAX_TRAIL_POINTS) trailPoints[trailCount++]={gpsLat,gpsLng};
+      else{memmove(trailPoints,trailPoints+1,(MAX_TRAIL_POINTS-1)*sizeof(GpsPoint));
+           trailPoints[MAX_TRAIL_POINTS-1]={gpsLat,gpsLng};}
+    }
+  }
+}
+
+double gpsDistance(double lat1,double lng1,double lat2,double lng2){
+  const double R=6371000;
+  double dLat=radians(lat2-lat1),dLng=radians(lng2-lng1);
+  double a=sin(dLat/2)*sin(dLat/2)+cos(radians(lat1))*cos(radians(lat2))*sin(dLng/2)*sin(dLng/2);
+  return R*2*atan2(sqrt(a),sqrt(1-a));
+}
+
+double gpsBearing(double lat1,double lng1,double lat2,double lng2){
+  double dLng=radians(lng2-lng1);
+  double x=sin(dLng)*cos(radians(lat2));
+  double y=cos(radians(lat1))*sin(radians(lat2))-sin(radians(lat1))*cos(radians(lat2))*cos(dLng);
+  return fmod(degrees(atan2(x,y))+360,360);
+}
+
+// ============================================================
+//  TIME SYNC â€” NTP (free, no API key, built into ESP32 core)
+//  Kicked off once WiFi connects; stays accurate for hours off
+//  the ESP32's internal RTC even if WiFi later drops.
+// ============================================================
+bool isTimeSynced() {
+  time_t now; time(&now);
+  return now > 1700000000; // sanity check â€” after Nov 2023 means NTP actually landed
+}
+
+// "HH:MM:SS" for OLED / dashboard display
+String getTimeString() {
+  if(!isTimeSynced()) return "--:--:--";
+  time_t now; time(&now);
+  struct tm timeinfo;
+  localtime_r(&now,&timeinfo);
+  char buf[9];
+  strftime(buf,sizeof(buf),"%H:%M:%S",&timeinfo);
+  return String(buf);
+}
+
+// Full ISO-ish timestamp for CSV log rows
+String getISOTimestamp() {
+  if(!isTimeSynced()) return "";
+  time_t now; time(&now);
+  struct tm timeinfo;
+  localtime_r(&now,&timeinfo);
+  char buf[25];
+  strftime(buf,sizeof(buf),"%Y-%m-%dT%H:%M:%S",&timeinfo);
+  return String(buf);
+}
+
+// ============================================================
+//  ANCHOR HOLD
+// ============================================================
+void handleAnchorHold() {
+  if(!gpsValid||!anchorSet) {stopMotors(); return;}
+  double drift=gpsDistance(gpsLat,gpsLng,anchorLat,anchorLng);
+  status.anchorDrift=drift;
+  if(drift>ANCHOR_DRAG_ALARM_M) setStatus("ANCHOR","DRAG ALARM! "+String((int)drift)+"m");
+  if(drift>ANCHOR_HOLD_RADIUS_M){
+    // Drive back to anchor point
+    targetHeading=gpsBearing(gpsLat,gpsLng,anchorLat,anchorLng);
+    driveWithHeading(ESC_SLOW_FWD);
+    setStatus("ANCHOR","Correcting "+String((int)drift)+"m drift");
+  } else {
+    stopMotors(); // Within radius â€” stop, let it drift naturally until outside again
+    setStatus("ANCHOR","Holding position");
+  }
+}
+
+// ============================================================
+//  GEOFENCE
+// ============================================================
+bool checkGeofence() {
+  if(!geofenceOn||!gpsValid||!homeSet) return false;
+  return (gpsDistance(gpsLat,gpsLng,homePos.lat,homePos.lng)>geofenceRadius);
+}
+
+// ============================================================
+//  SAFETY CHECKS
+// ============================================================
+bool safetyChecks() {
+  // Capsize â€” slow filter, must hold for CAPSIZE_HOLD_MS
+  if(abs(roll)>CAPSIZE_ROLL_DEG||abs(pitch)>CAPSIZE_ROLL_DEG){
+    if(capsizeStartMs==0) capsizeStartMs=millis();
+    if(millis()-capsizeStartMs>CAPSIZE_HOLD_MS){
+      if(!status.capsizeAlert){
+        status.capsizeAlert=true;
+        stopMotors();
+        setStatus("ALERT","CAPSIZE DETECTED!");
+        Serial.println("[ALERT] Capsize!");
+      }
+      return true;
+    }
+  } else {
+    capsizeStartMs=0;
+    status.capsizeAlert=false;
+  }
+
+  // Leak
+  if(leakValue>LEAK_ALARM_THRESHOLD){
+    if(!status.leakAlert){
+      status.leakAlert=true;
+      setStatus("LEAK","Hull breach! RTH");
+      returningHome=true; status.navigating=false; status.anchorHold=false;
+    }
+    return false;
+  } else status.leakAlert=(leakValue>LEAK_THRESHOLD);
+
+  // Low battery â€” WARNING ONLY, does not trigger RTH. See note below if
+  // you want the old auto-RTH-on-low-battery behavior back.
+  if(ina219_ok&&isBatteryLow()){
+    if(!status.lowBattAlert){
+      status.lowBattAlert=true;
+      setStatus("BATT","Low battery warning");
+      Serial.printf("[ALERT] Low battery %.1fV\n",battVoltage);
+    }
+  } else if(!isBatteryLow()) status.lowBattAlert=false;
+
+  // Geofence
+  if(checkGeofence()){
+    setStatus("FENCE","Geofence! RTH");
+    returningHome=true; status.navigating=false; status.anchorHold=false;
+    return false;
+  }
+  return false;
+}
+
+// ============================================================
+//  OLED
+// ============================================================
+void updateOLED(float hdg){
+  if(!oled_ok) return;
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_6x10_tf);
+  u8g2.drawBox(0,0,128,12); u8g2.setDrawColor(0);
+  String hdr="MCL BOAT";
+  if(status.capsizeAlert)     hdr="!! CAPSIZE !!";
+  else if(status.leakAlert)   hdr="!! LEAK !!";
+  else if(status.anchorHold)  hdr="ANCHOR HOLD";
+  else if(rcConnected&&status.manualMode) hdr="RC MANUAL";
+  else if(status.manualMode)  hdr="WEB MANUAL";
+  else if(status.navigating)  hdr="NAVIGATING";
+  u8g2.drawStr(2,10,hdr.c_str());
+  if(isTimeSynced()){
+    u8g2.setFont(u8g2_font_4x6_tf);
+    String clk=getTimeString().substring(0,5); // HH:MM
+    int cw=u8g2.getStrWidth(clk.c_str());
+    u8g2.drawStr(126-cw,9,clk.c_str());
+  }
+  u8g2.setDrawColor(1);
+  u8g2.setFont(u8g2_font_5x7_tf);
+  char buf[32];
+  snprintf(buf,sizeof(buf),"HDG:%.0f V:%.1f%%:%.0f",hdg,battVoltage,battPercent);
+  u8g2.drawStr(0,22,buf);
+  snprintf(buf,sizeof(buf),"R:%.0f P:%.0f LK:%d RC:%s",roll,pitch,leakValue,rcConnected?"Y":"N");
+  u8g2.drawStr(0,31,buf);
+  u8g2.drawHLine(0,33,128);
+  u8g2.setFont(u8g2_font_6x10_tf);
+  u8g2.drawStr(0,46,("["+status.state+"]").c_str());
+  u8g2.setFont(u8g2_font_5x7_tf);
+  u8g2.drawStr(0,58,status.thought.substring(0,21).c_str());
+  u8g2.sendBuffer();
+}
+
+void setStatus(String state,String thought){
+  status.state=state; status.thought=thought;
+  Serial.println("["+state+"] "+thought);
+}
+
+const char* navLines[]={"On target","Navigating","Heading there","GPS locked"};
+const char* idleLines[]={"Adrift...","On the water","All calm","Ready"};
+String rnd(const char* a[],int n){return String(a[random(n)]);}
+
+
+// ============================================================
+//  NAV LIGHTS â€” NeoPixel 8 Ring
+//  Real maritime navigation light conventions:
+//  - Green = starboard (right side) LED 0-1
+//  - Red   = port (left side) LED 4-5
+//  - White = stern (rear) LED 6-7 when moving
+//  - White = all round anchor light when anchored
+//  - Blue  = flashing emergency
+//  - Amber = slow pulse when idle
+//  - Teal  = GPS nav mode
+//  - Off   = emergency stop
+// ============================================================
+void navLightInit(){
+  navRing.begin();
+  navRing.setBrightness(NAV_BRIGHTNESS);
+  navRing.clear();
+  navRing.show();
+}
+
+void setNavLights(){
+  navRing.clear();
+  unsigned long now=millis();
+
+  if(status.emergency){
+    // Emergency â€” flashing blue all round
+    bool flash=(now/200)%2;
+    if(flash){
+      for(int i=0;i<NEOPIXEL_COUNT;i++)
+        navRing.setPixelColor(i, navRing.Color(0,0,255));
+    }
+  }
+  else if(status.capsizeAlert){
+    // Capsize â€” fast red flash all round
+    bool flash=(now/100)%2;
+    if(flash){
+      for(int i=0;i<NEOPIXEL_COUNT;i++)
+        navRing.setPixelColor(i, navRing.Color(255,0,0));
+    }
+  }
+  else if(status.leakAlert){
+    // Leak â€” alternating red/amber
+    bool flash=(now/300)%2;
+    for(int i=0;i<NEOPIXEL_COUNT;i++)
+      navRing.setPixelColor(i, flash ? navRing.Color(255,0,0) : navRing.Color(255,100,0));
+  }
+  else if(status.anchorHold){
+    // Anchor â€” white all round light (slow pulse)
+    int brightness=(int)(sin(now/1000.0*PI)*80+160);
+    brightness=constrain(brightness,80,240);
+    for(int i=0;i<NEOPIXEL_COUNT;i++)
+      navRing.setPixelColor(i, navRing.Color(brightness,brightness,brightness));
+  }
+  else if(status.manualMode && rcConnected){
+    // RC Manual â€” proper nav lights
+    // Green starboard (right) LEDs 0-1
+    navRing.setPixelColor(0, navRing.Color(0,255,0));
+    navRing.setPixelColor(1, navRing.Color(0,255,0));
+    // Red port (left) LEDs 4-5
+    navRing.setPixelColor(4, navRing.Color(255,0,0));
+    navRing.setPixelColor(5, navRing.Color(255,0,0));
+    // White stern LEDs 6-7
+    navRing.setPixelColor(6, navRing.Color(255,255,255));
+    navRing.setPixelColor(7, navRing.Color(255,255,255));
+    // White masthead forward LEDs 2-3
+    navRing.setPixelColor(2, navRing.Color(200,200,200));
+    navRing.setPixelColor(3, navRing.Color(200,200,200));
+  }
+  else if(status.manualMode){
+    // Web joystick â€” same nav lights but dimmer
+    navRing.setPixelColor(0, navRing.Color(0,180,0));
+    navRing.setPixelColor(1, navRing.Color(0,180,0));
+    navRing.setPixelColor(4, navRing.Color(180,0,0));
+    navRing.setPixelColor(5, navRing.Color(180,0,0));
+    navRing.setPixelColor(6, navRing.Color(180,180,180));
+    navRing.setPixelColor(7, navRing.Color(180,180,180));
+  }
+  else if(status.navigating){
+    // GPS Navigation â€” nav lights + teal sweep
+    // Green starboard
+    navRing.setPixelColor(0, navRing.Color(0,255,0));
+    navRing.setPixelColor(1, navRing.Color(0,255,0));
+    // Red port
+    navRing.setPixelColor(4, navRing.Color(255,0,0));
+    navRing.setPixelColor(5, navRing.Color(255,0,0));
+    // White stern
+    navRing.setPixelColor(6, navRing.Color(255,255,255));
+    navRing.setPixelColor(7, navRing.Color(255,255,255));
+    // Teal masthead sweep â€” rotates to show activity
+    int sweepPos=(now/150)%NEOPIXEL_COUNT;
+    navRing.setPixelColor(2, sweepPos==2?navRing.Color(0,255,200):navRing.Color(0,80,60));
+    navRing.setPixelColor(3, sweepPos==3?navRing.Color(0,255,200):navRing.Color(0,80,60));
+  }
+  else if(returningHome){
+    // RTH â€” nav lights + fast white pulse masthead
+    navRing.setPixelColor(0, navRing.Color(0,255,0));
+    navRing.setPixelColor(1, navRing.Color(0,255,0));
+    navRing.setPixelColor(4, navRing.Color(255,0,0));
+    navRing.setPixelColor(5, navRing.Color(255,0,0));
+    bool flash=(now/400)%2;
+    navRing.setPixelColor(6, flash?navRing.Color(255,255,255):navRing.Color(100,100,100));
+    navRing.setPixelColor(7, flash?navRing.Color(255,255,255):navRing.Color(100,100,100));
+    navRing.setPixelColor(2, flash?navRing.Color(255,255,255):navRing.Color(100,100,100));
+    navRing.setPixelColor(3, flash?navRing.Color(255,255,255):navRing.Color(100,100,100));
+  }
+  else if(mobActive){
+    // Man overboard â€” fast orange flash all round
+    bool flash=(now/150)%2;
+    if(flash){
+      for(int i=0;i<NEOPIXEL_COUNT;i++)
+        navRing.setPixelColor(i, navRing.Color(255,140,0));
+    }
+  }
+  else {
+    // Idle â€” slow amber breathe
+    float breath=(sin(now/1500.0*PI)+1.0f)/2.0f;
+    int b=(int)(breath*120)+20;
+    for(int i=0;i<NEOPIXEL_COUNT;i++)
+      navRing.setPixelColor(i, navRing.Color(b,b/3,0));
+  }
+
+  // Night mode check â€” dim lights during day
+  // (uses UTC hour from GPS if available)
+  navRing.show();
+}
+
+// ============================================================
+//  WEBSOCKET
+// ============================================================
+void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
+  switch(type){
+    case WStype_CONNECTED:
+      wsClientCount++;
+      Serial.printf("[WS] Client #%d connected\n",num);
+      break;
+    case WStype_DISCONNECTED:
+      wsClientCount--; if(wsClientCount<0)wsClientCount=0;
+      if(wsClientCount==0&&status.manualMode&&!rcConnected){stopMotors();status.manualMode=false;}
+      break;
+    case WStype_TEXT:{
+      DynamicJsonDocument doc(512);
+      if(deserializeJson(doc,(char*)payload)!=DeserializationError::Ok) return;
+      String cmd=doc["cmd"]|"";
+      if(cmd=="stop")  {status.emergency=true;status.manualMode=false;status.navigating=false;returningHome=false;status.anchorHold=false;stopMotors();}
+      if(cmd=="resume"){status.emergency=false;}
+      if(cmd=="mode")  {status.manualMode=(String(doc["value"]|"")=="manual");status.emergency=false;status.navigating=false;returningHome=false;}
+      if(cmd=="joy"&&status.manualMode&&!status.emergency&&!rcConnected){
+        joyX=doc["x"]|0; joyY=doc["y"]|0;
+        newJoyCommand=true; lastJoyCommand=millis();
+      }
+      if(cmd=="set_waypoint"&&gpsValid&&waypointCount<MAX_WAYPOINTS){waypoints[waypointCount++]={gpsLat,gpsLng};}
+      if(cmd=="add_wp_coords"&&waypointCount<MAX_WAYPOINTS){
+        double lat=doc["lat"]|0.0,lng=doc["lng"]|0.0;
+        if(lat!=0&&lng!=0) waypoints[waypointCount++]={lat,lng};
+      }
+      if(cmd=="delete_waypoint"){
+        int idx=doc["idx"]|-1;
+        if(idx>=0&&idx<waypointCount){for(int i=idx;i<waypointCount-1;i++)waypoints[i]=waypoints[i+1];waypointCount--;if(currentWP>=waypointCount)currentWP=0;}
+      }
+      if(cmd=="clear_waypoints"){waypointCount=0;currentWP=0;status.navigating=false;patrolMode=false;}
+      if(cmd=="start_nav"&&waypointCount>0){
+        status.navigating=true;currentWP=0;status.emergency=false;
+        status.manualMode=false;status.anchorHold=false;
+        // Turn to face first waypoint immediately
+        if(gpsValid){
+          double bearing=gpsBearing(gpsLat,gpsLng,waypoints[0].lat,waypoints[0].lng);
+          turnToHeading(bearing);
+          targetHeading=bearing;
+        }
+      }
+      if(cmd=="stop_nav"){status.navigating=false;patrolMode=false;stopMotors();}
+      if(cmd=="return_home"&&homeSet){returningHome=true;status.navigating=false;status.emergency=false;status.manualMode=false;status.anchorHold=false;}
+      if(cmd=="anchor_drop"&&gpsValid){
+        anchorLat=gpsLat;anchorLng=gpsLng;anchorSet=true;
+        status.anchorHold=true;status.navigating=false;returningHome=false;
+        setStatus("ANCHOR","Anchor dropped");
+      }
+      if(cmd=="anchor_lift"){status.anchorHold=false;anchorSet=false;setStatus("IDLE",rnd(idleLines,4));}
+      if(cmd=="patrol_toggle"){
+        patrolMode=!patrolMode;status.patrolMode=patrolMode;
+        if(patrolMode&&waypointCount>0){status.navigating=true;currentWP=0;}
+      }
+      if(cmd=="geofence_toggle"){geofenceOn=!geofenceOn;status.geofenceOn=geofenceOn;}
+      if(cmd=="geofence_radius"){geofenceRadius=doc["radius"]|GEOFENCE_RADIUS_M;status.geofenceRadius=geofenceRadius;}
+      if(cmd=="man_overboard"&&gpsValid){mobPoint={gpsLat,gpsLng};mobActive=true;status.navigating=false;status.anchorHold=false;returningHome=false;}
+      if(cmd=="mob_clear"){mobActive=false;}
+      if(cmd=="add_poi"&&gpsValid&&poiCount<MAX_POI){String label=doc["label"]|"POI";poiList[poiCount++]={gpsLat,gpsLng,label};}
+      if(cmd=="delete_poi"){int idx=doc["idx"]|-1;if(idx>=0&&idx<poiCount){for(int i=idx;i<poiCount-1;i++)poiList[i]=poiList[i+1];poiCount--;}}
+      if(cmd=="set_home"&&gpsValid){homePos={gpsLat,gpsLng};homeSet=true;}
+      if(cmd=="recalibrate_imu"&&mpu_ok&&!imuCalibrating){
+        // Stop whatever the boat is doing so it holds still during calibration
+        status.manualMode=false; status.navigating=false; returningHome=false; status.anchorHold=false;
+        performImuCalibration(IMU_RECAL_COUNTDOWN_S);
+      }
+      if(cmd=="align_north"&&compass_ok){
+        alignToNorth();
+      }
+      if(cmd=="set_pid"){
+        if(doc.containsKey("kp")) headingKp=doc["kp"];
+        if(doc.containsKey("ki")) headingKi=doc["ki"];
+        if(doc.containsKey("kd")) headingKd=doc["kd"];
+        if(doc.containsKey("enabled")){
+          pidEnabled=doc["enabled"];
+          resetHeadingPID(); // clear accumulated error on every enable/disable toggle
+        }
+        Serial.printf("[PID] Kp=%.3f Ki=%.3f Kd=%.3f enabled=%d\n",headingKp,headingKi,headingKd,pidEnabled);
+        sendWsStatusForce(); // reflect the new values immediately instead of waiting for the next tick
+      }
+      break;
+    }
+    default:break;
+  }
+}
+
+unsigned long lastWsSend=0;
+void sendWsStatus(){
+  if(millis()-lastWsSend<250) return;
+  lastWsSend=millis();
+  DynamicJsonDocument doc(4096);
+  doc["tof"]=(int)status.tof; doc["hdg"]=(int)status.heading;
+  doc["state"]=status.state; doc["thought"]=status.thought;
+  doc["manual"]=status.manualMode; doc["emergency"]=status.emergency;
+  doc["navigating"]=status.navigating; doc["returning"]=returningHome;
+  doc["currentWP"]=currentWP; doc["waypointCount"]=waypointCount;
+  doc["wpDist"]=status.wpDist; doc["wpBearing"]=status.wpBearing; doc["wpETA"]=status.wpETA;
+  doc["gpsValid"]=gpsValid; doc["gpsLat"]=gpsLat; doc["gpsLng"]=gpsLng;
+  doc["gpsSpeed"]=gpsSpeed; doc["gpsAlt"]=gpsAlt; doc["gpsSats"]=gpsSats;
+  doc["homeSet"]=homeSet; doc["homeLat"]=homePos.lat; doc["homeLng"]=homePos.lng;
+  doc["voltage"]=battVoltage; doc["current"]=battCurrent;
+  doc["power"]=battPower; doc["battPct"]=(int)battPercent;
+  doc["lowBatt"]=status.lowBattAlert;
+  doc["roll"]=roll; doc["pitch"]=pitch; // slow filter â€” capsize detection, deliberately sluggish
+  doc["rollFast"]=rollFast; doc["pitchFast"]=pitchFast; // fast filter â€” for a responsive live display
+  float roughScore=getWaveRoughnessScore();
+  doc["roughness"]=roughScore;
+  doc["roughnessLabel"]=getWaveRoughnessLabel(roughScore);
+  doc["capsize"]=status.capsizeAlert;
+  doc["leakVal"]=leakValue; doc["leakAlert"]=status.leakAlert;
+  doc["anchorHold"]=status.anchorHold;
+  doc["anchorDrift"]=status.anchorDrift;
+  doc["anchorLat"]=anchorLat; doc["anchorLng"]=anchorLng;
+  doc["patrolMode"]=patrolMode;
+  doc["geofenceOn"]=geofenceOn; doc["geofenceRadius"]=geofenceRadius;
+  doc["mobActive"]=mobActive; doc["mobLat"]=mobPoint.lat; doc["mobLng"]=mobPoint.lng;
+  doc["rcConnected"]=rcConnected;
+  doc["rcCh1"]=rcCh1; doc["rcCh2"]=rcCh2; doc["rcCh3"]=rcCh3;
+  doc["rcMode"]=(rcCh3>RC_HIGH)?"MANUAL":(rcCh3<RC_LOW)?"AUTO":"--";
+  doc["obstacleBlocking"]=obstacleBlocking;
+  doc["timeSynced"]=isTimeSynced(); doc["timeStr"]=getTimeString(); doc["isoTime"]=getISOTimestamp();
+  doc["imuCalibrating"]=imuCalibrating; doc["imuCalSecondsLeft"]=imuCalSecondsLeft;
+  doc["compassMountOffset"]=(int)compassMountOffset;
+  doc["pidKp"]=headingKp; doc["pidKi"]=headingKi; doc["pidKd"]=headingKd; doc["pidEnabled"]=pidEnabled;
+  // Fallbacks for HTML elements
+  doc["encL"]=0; doc["encR"]=0; doc["dist"]=0; doc["fru"]=0;
+  JsonArray wps=doc.createNestedArray("waypoints");
+  for(int i=0;i<waypointCount;i++){JsonObject w=wps.createNestedObject();w["lat"]=waypoints[i].lat;w["lng"]=waypoints[i].lng;}
+  JsonArray pois=doc.createNestedArray("pois");
+  for(int i=0;i<poiCount;i++){JsonObject p=pois.createNestedObject();p["lat"]=poiList[i].lat;p["lng"]=poiList[i].lng;p["label"]=poiList[i].label;}
+  JsonArray tr=doc.createNestedArray("trail");
+  int start=max(0,trailCount-80);
+  for(int i=start;i<trailCount;i++){JsonObject p=tr.createNestedObject();p["lat"]=trailPoints[i].lat;p["lng"]=trailPoints[i].lng;}
+  String out; serializeJson(doc,out);
+  wsServer.broadcastTXT(out);
+}
+
+// Bypasses the normal 250ms throttle â€” used during the blocking IMU
+// calibration countdown so the dashboard shows a live countdown
+// instead of the connection appearing to freeze.
+void sendWsStatusForce(){
+  lastWsSend=0;
+  sendWsStatus();
+}
+
+void setupWebServer(){
+  webServer.on("/",[](){webServer.send(200,"text/html",getHTML());});
+  webServer.begin(); wsServer.begin(); wsServer.onEvent(onWebSocketEvent);
+  wsRunning=true;
+  Serial.printf("[WIFI] http://%s\n",WiFi.localIP().toString().c_str());
+}
+
+// ============================================================
+//  IMU CALIBRATION â€” countdown + calibrate
+//  Used on boot (10s) and for the dashboard "Recalibrate" button
+//  (5s). Stops motors first for safety. If the web server is
+//  already up, pumps it each second so the dashboard shows a
+//  live countdown instead of freezing for several seconds.
+// ============================================================
+void performImuCalibration(int countdownSec) {
+  if(!mpu_ok) return;
+  stopMotors();
+  imuCalibrating=true;
+
+  for(int s=countdownSec; s>0; s--) {
+    imuCalSecondsLeft=s;
+    setStatus("CAL","Hold still: "+String(s)+"s");
+    updateOLED(status.heading);
+    if(wsRunning) { webServer.handleClient(); wsServer.loop(); sendWsStatusForce(); }
+    delay(1000);
+  }
+
+  setStatus("CAL","Calibrating IMU...");
+  updateOLED(status.heading);
+  if(wsRunning) { webServer.handleClient(); wsServer.loop(); sendWsStatusForce(); }
+
+  calibrateMPU6050();
+
+  imuCalibrating=false;
+  imuCalSecondsLeft=0;
+  setStatus("IDLE","IMU calibrated!");
+  updateOLED(status.heading);
+  if(wsRunning) sendWsStatusForce();
+}
+
+// ============================================================
+//  ALIGN TO NORTH
+//  Corrects for the compass's physical mounting angle on the hull â€”
+//  which DECLINATION_DEG does NOT cover (that's Earth's field; this
+//  is your sensor being screwed on facing an arbitrary direction,
+//  e.g. wires facing backward).
+//
+//  No driving, no GPS needed. Point the physical bow of the boat at
+//  true north yourself (phone compass, a landmark, whatever's handy),
+//  keep it still, then trigger this. It reads the current raw
+//  heading and stores whatever offset makes that reading come out
+//  as 0/North. Done in well under a second.
+// ============================================================
+void alignToNorth() {
+  if(!compass_ok) {
+    setStatus("IDLE","Align to North needs the compass working");
+    updateOLED(status.heading);
+    return;
+  }
+
+  compassMountOffset=0; // clear any previous offset so we sample the raw mounting error
+
+  // Average a handful of samples as vectors (robust to 0/360 wraparound)
+  // rather than a single noisy reading.
+  float sumX=0, sumY=0;
+  const int samples=16;
+  for(int i=0;i<samples;i++){
+    float h=compassRaw(); // magnetic + declination only, mountOffset=0 right now
+    sumX+=cos(h*PI/180.0f); sumY+=sin(h*PI/180.0f);
+    delay(20);
+  }
+  float avgHeading=atan2(sumY,sumX)*180.0f/PI;
+  if(avgHeading<0) avgHeading+=360.0f;
+
+  // Whatever the boat is pointed at right now should read as 0 (North)
+  compassMountOffset=-avgHeading;
+  if(compassMountOffset<0) compassMountOffset+=360.0f;
+
+  filteredHeading=-1; // reset the EMA filter so it snaps to the corrected value immediately
+                       // instead of slowly creeping there over several seconds
+
+  setStatus("IDLE","Aligned to North!");
+  Serial.printf("[COMPASS] Aligned to North â€” mount offset = %.1f deg\n",compassMountOffset);
+  updateOLED(status.heading);
+  if(wsRunning) sendWsStatusForce();
+}
+
+// ============================================================
+//  SETUP
+// ============================================================
+void setup(){
+  Serial.begin(115200);
+  randomSeed(analogRead(0));
+
+  escLeft.attach(ESC_LEFT_PIN,1000,2000);
+  escRight.attach(ESC_RIGHT_PIN,1000,2000);
+  stopMotors(); delay(500);
+  navLightInit();
+
+  pinMode(LEAK_PIN,INPUT);
+  pinMode(RUNNING_LIGHT,OUTPUT); digitalWrite(RUNNING_LIGHT,LOW);
+  pinMode(RC_CH1_PIN,INPUT); pinMode(RC_CH2_PIN,INPUT);
+  pinMode(RC_CH3_PIN,INPUT); pinMode(RC_CH4_PIN,INPUT);
+  pinMode(RC_CH5_PIN,INPUT); pinMode(RC_CH6_PIN,INPUT);
+
+  Wire.begin(I2C_SDA,I2C_SCL); Wire.setClock(100000);
+
+  oled_ok=u8g2.begin();
+  if(oled_ok){setStatus("BOOT","MCL Boat v4");updateOLED(0);}
+
+  ina219Init();
+  mpu6050Init();
+  compassInit();
+  tofInit();
+
+  // Calibrate MPU6050 â€” 10s countdown on OLED, then calibrate. Keep boat still.
+  if(mpu_ok){
+    performImuCalibration(IMU_BOOT_COUNTDOWN_S);
+    delay(400);
+  }
+
+  // WiFi
+  setStatus("BOOT","Connecting WiFi..."); updateOLED(0);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+  int att=0;
+  while(WiFi.status()!=WL_CONNECTED&&att++<10){delay(500);Serial.print(".");}
+  if(WiFi.status()==WL_CONNECTED){
+    Serial.println("\n[WIFI] "+WiFi.localIP().toString());
+    setStatus("BOOT","IP: "+WiFi.localIP().toString());
+    configTime(NTP_GMT_OFFSET_SEC, NTP_DAYLIGHT_OFFSET_SEC, NTP_SERVER);
+    Serial.println("[NTP] Sync requested");
+  } else {
+    Serial.println("\n[WIFI] AP mode");
+    WiFi.mode(WIFI_AP); WiFi.softAP("MCL-Boat-Lab","maker123");
+    setStatus("BOOT","AP: 192.168.4.1");
+  }
+  updateOLED(0);
+  setupWebServer();
+
+  gpsSerial.begin(GPS_BAUD,SERIAL_8N1,GPS_RX_PIN,GPS_TX_PIN);
+
+  setStatus("BOOT","Arming ESCs..."); updateOLED(0); delay(1500);
+
+  // Warm up compass filter
+  setStatus("BOOT","Warming up sensors..."); updateOLED(0);
+  for(int i=0;i<30;i++){
+    readMPU6050();
+    compassHeading();
+    delay(20);
+  }
+  lockHeading();
+
+  updateGPS();
+  setStatus("BOOT","Ready!"); updateOLED(0); delay(300);
+}
+
+// ============================================================
+//  LOOP
+// ============================================================
+unsigned long lastBearingUpdate=0;
+unsigned long lastSensorRead=0;
+bool navTurnDone=false; // track if we turned to face current waypoint
+
+void loop(){
+  unsigned long now=millis();
+  webServer.handleClient(); wsServer.loop(); sendWsStatus();
+  updateGPS();
+
+  // Sensors every 40ms
+  static float hdg=0, obsDist=999;
+  if(now-lastSensorRead>=40){
+    lastSensorRead=now;
+    hdg=compassHeading();
+    obsDist=readTOF();
+    readMPU6050(); readLeak(); readINA219();
+
+    status.heading=hdg;
+    status.tof=obsDist;
+    status.gpsValid=gpsValid; status.gpsLat=gpsLat; status.gpsLng=gpsLng;
+    status.gpsSpeed=gpsSpeed; status.gpsAlt=gpsAlt; status.gpsSats=gpsSats;
+    status.voltage=battVoltage; status.current=battCurrent;
+    status.power=battPower; status.battPct=battPercent;
+    status.roll=roll; status.pitch=pitch;
+    status.leakVal=leakValue; status.leakAlert=leakDetected;
+    status.patrolMode=patrolMode; status.geofenceOn=geofenceOn;
+
+    if(status.navigating&&gpsValid&&waypointCount>0&&currentWP<waypointCount){
+      status.wpDist=gpsDistance(gpsLat,gpsLng,waypoints[currentWP].lat,waypoints[currentWP].lng);
+      status.wpBearing=gpsBearing(gpsLat,gpsLng,waypoints[currentWP].lat,waypoints[currentWP].lng);
+      status.currentWP=currentWP;
+
+      // ETA = distance / speed â€” simple but useful. Speed near zero
+      // means "moving too slow to estimate" rather than a huge number.
+      float speedMs=gpsSpeed/3.6f; // km/h -> m/s
+      status.wpETA=(speedMs>0.05f)?(status.wpDist/speedMs):-1.0f;
+    }
+
+    checkObstacle(obsDist);
+  }
+
+  static unsigned long lastOLED=0;
+  if(now-lastOLED>=350){lastOLED=now;updateOLED(hdg);}
+
+  // NAV LIGHTS â€” update every 50ms
+  static unsigned long lastNavLight=0;
+  if(now-lastNavLight>=50){lastNavLight=now;setNavLights();}
+
+  static unsigned long lastSer=0;
+  if(now-lastSer>=1000){
+    lastSer=now;
+    Serial.printf("[TEL] HDG=%.0f V=%.1f BATT=%.0f%% LEAK=%d R=%.0f P=%.0f GPS=%s RC=%s OBS=%.0f\n",
+      hdg,battVoltage,battPercent,leakValue,roll,pitch,
+      gpsValid?"OK":"--",rcConnected?"OK":"--",obsDist);
+  }
+
+  // WiFi reconnection every 10s
+  static unsigned long lastWifi=0;
+  if(now-lastWifi>10000){
+    lastWifi=now;
+    if(WiFi.status()!=WL_CONNECTED&&WiFi.getMode()==WIFI_STA){
+      Serial.println("[WIFI] Reconnecting...");
+      WiFi.disconnect(); WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+    }
+  }
+
+  // RC every 50ms
+  if(now-lastRcRead>=50){lastRcRead=now; readRC();}
+
+  // SAFETY CHECKS
+  if(safetyChecks()) return;
+
+  // EMERGENCY
+  if(status.emergency){stopMotors();setStatus("STOP","Emergency!");return;}
+
+  // CAPSIZE
+  if(status.capsizeAlert){stopMotors();return;}
+
+  // OBSTACLE â€” stop and wait
+  if(obstacleBlocking){stopMotors();setStatus("OBS","Object â€” waiting");return;}
+
+  // MANUAL â€” web joystick
+  if(status.manualMode&&!rcConnected){
+    // Heartbeat watchdog â€” stop if joystick goes silent
+    if(newJoyCommand){
+      newJoyCommand=false;
+      int fwd =map(joyY,-100,100,ESC_MIN_REVERSE,ESC_FORWARD);
+      int turn=map(joyX,-100,100,-TURN_POWER,TURN_POWER);
+      int lSpd=constrain(fwd-turn,ESC_MIN_REVERSE,ESC_MAX_FORWARD);
+      int rSpd=constrain(fwd+turn,ESC_MIN_REVERSE,ESC_MAX_FORWARD);
+      setMotors(lSpd,rSpd);
+    }
+    // Stop if no joystick command for JOYSTICK_TIMEOUT_MS
+    if(millis()-lastJoyCommand>JOYSTICK_TIMEOUT_MS && lastJoyCommand>0){
+      stopMotors();
+    }
+    setStatus("MANUAL","Web joystick"); return;
+  }
+  if(status.manualMode&&rcConnected){setStatus("RC","RC Manual"); return;}
+
+  // ANCHOR HOLD
+  if(status.anchorHold){handleAnchorHold(); delay(20); return;}
+
+  // MAN OVERBOARD
+  if(mobActive&&gpsValid){
+    double dist=gpsDistance(gpsLat,gpsLng,mobPoint.lat,mobPoint.lng);
+    if(dist<2.0){stopMotors();mobActive=false;setStatus("MOB","Reached MOB!");}
+    else {
+      if(now-lastBearingUpdate>GPS_BEARING_UPDATE_MS){
+        lastBearingUpdate=now;
+        targetHeading=gpsBearing(gpsLat,gpsLng,mobPoint.lat,mobPoint.lng);
+      }
+      driveWithHeading(ESC_FORWARD);
+      setStatus("MOB","MOB: "+String((int)dist)+"m");
+    }
+    return;
+  }
+
+  // GPS NAVIGATION
+  if((status.navigating||returningHome)&&gpsValid){
+    double destLat=returningHome?homePos.lat:waypoints[currentWP].lat;
+    double destLng=returningHome?homePos.lng:waypoints[currentWP].lng;
+    double dist=gpsDistance(gpsLat,gpsLng,destLat,destLng);
+
+    // Arrived
+    if(dist<=WAYPOINT_ARRIVAL_M){
+      stopMotors(); delay(300);
+      if(returningHome){
+        returningHome=false;
+        setStatus("IDLE","Arrived home!");
+        lockHeading();
+      } else {
+        currentWP++;
+        navTurnDone=false; // reset turn flag for next waypoint
+        if(currentWP>=waypointCount){
+          if(patrolMode){currentWP=0;setStatus("PATROL","Looping route");}
+          else{status.navigating=false;setStatus("IDLE","Mission complete!");}
+        } else {
+          // Turn to face next waypoint
+          double bearing=gpsBearing(gpsLat,gpsLng,waypoints[currentWP].lat,waypoints[currentWP].lng);
+          setStatus("NAV","Turning to WP"+String(currentWP+1));
+          turnToHeading(bearing);
+          targetHeading=bearing;
+          lastBearingUpdate=now;
+        }
+      }
+      return;
+    }
+
+    // Turn to face waypoint once when we first start heading to it
+    if(!navTurnDone&&dist>WAYPOINT_ARRIVAL_M){
+      navTurnDone=true;
+      double bearing=gpsBearing(gpsLat,gpsLng,destLat,destLng);
+      setStatus("NAV","Turning to target");
+      turnToHeading(bearing);
+      targetHeading=bearing;
+      resetHeadingPID();
+      lastBearingUpdate=now;
+      return;
+    }
+
+    // Update bearing periodically â€” just update targetHeading, don't turn
+    // driveWithHeading() handles gradual correction
+    if(now-lastBearingUpdate>GPS_BEARING_UPDATE_MS){
+      lastBearingUpdate=now;
+      targetHeading=gpsBearing(gpsLat,gpsLng,destLat,destLng);
+    }
+
+    // Speed â€” slow down near waypoint
+    int navSpeed = (dist < WAYPOINT_SLOWDOWN_M) ? ESC_SLOW_FWD : ESC_FORWARD;
+    driveWithHeading(navSpeed);
+
+    String distStr=returningHome?"RTH "+String((int)dist)+"m":"WP"+String(currentWP+1)+" "+String((int)dist)+"m";
+    setStatus("NAV",distStr);
+    return;
+  }
+
+  // IDLE
+  stopMotors();
+  setStatus("IDLE",rnd(idleLines,4));
+}

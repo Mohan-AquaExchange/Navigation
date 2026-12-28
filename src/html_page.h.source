@@ -1,0 +1,1049 @@
+// ============================================================
+//  html_page.h — Web Dashboard HTML
+//  Maker Creation Lab — Vessel Control & Marine GCS
+// ============================================================
+
+#ifndef HTML_PAGE_H
+#define HTML_PAGE_H
+
+#include <Arduino.h>
+
+static const char HTML_CONTENT[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>
+<title>MCL Boat Control & Marine GCS</title>
+<link rel='stylesheet' href='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'/>
+<script src='https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js'></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;user-select:none;-webkit-user-select:none}
+body{background:#030a16;color:#00f0ff;font-family:'Courier New',monospace;padding:8px;max-width:540px;margin:0 auto;touch-action:manipulation}
+h1{text-align:center;font-size:13px;color:#00f0ff;padding:10px 0;letter-spacing:4px;border-bottom:1px solid #002b4d;margin-bottom:8px;text-shadow:0 0 8px rgba(0,240,255,0.4)}
+.card{background:#061326;border:1px solid #0a2540;border-radius:10px;padding:12px;margin-bottom:8px;box-shadow:inset 0 0 15px rgba(0,180,255,0.03)}
+.ct{font-size:8px;color:#4a7a99;text-transform:uppercase;letter-spacing:3px;margin-bottom:10px}
+.thought{color:#00ffcc;font-size:15px;text-align:center;padding:6px 4px;min-height:28px;font-weight:bold;text-shadow:0 0 6px rgba(0,255,204,0.3)}
+.sl{color:#33a6ff;font-size:10px;text-align:center;letter-spacing:1px;margin-top:2px}
+.sg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.sg-4{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.sg-2{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:6px}
+.sb{background:#020712;border:1px solid #0b2f52;border-radius:8px;padding:10px 6px;text-align:center}
+.sv{font-size:18px;font-weight:bold;color:#00f0ff;line-height:1}
+.svl{font-size:8px;color:#3b6585;margin-top:4px;letter-spacing:1px;text-transform:uppercase}
+.sv.w{color:#ff9900}.sv.d{color:#ff3355}.sv.g{color:#00f0ff}
+
+/* Power Bar */
+.pwr-bar-bg{height:6px;background:#020712;border-radius:3px;margin-top:8px;overflow:hidden;border:1px solid #0b2f52}
+.pwr-bar-fill{height:100%;background:linear-gradient(90deg,#ff3355,#ffcc00,#00f0ff);width:0%;transition:width 0.3s}
+
+.np{background:#020712;border:1px solid #00f0ff;border-radius:8px;padding:10px;margin-bottom:6px;box-shadow:0 0 10px rgba(0,240,255,0.1)}
+.nr{display:flex;justify-content:space-between;align-items:center;margin:3px 0}
+.nl{font-size:9px;color:#3b6585;text-transform:uppercase;letter-spacing:1px}
+.nv{font-size:13px;color:#00f0ff;font-weight:bold}
+.nv.act{color:#ffcc00}
+.nb{height:4px;background:#061326;border-radius:2px;margin-top:4px}
+.nf{height:4px;background:linear-gradient(90deg,#00f0ff,#00ffcc);border-radius:2px;transition:width 0.3s}
+
+.btn{width:100%;padding:12px;border:none;border-radius:8px;font-size:13px;font-weight:bold;cursor:pointer;margin:3px 0;font-family:'Courier New',monospace;letter-spacing:2px;transition:all 0.2s}
+.bs{background:#660011;color:#fff;font-size:15px;border:1px solid #ff3355}
+.bs.stp{background:#220006;color:#ff6688;border-color:#880011}
+.ba{background:#002233;color:#00f0ff;border:1px solid #0088cc}
+.bm{background:#221a00;color:#ffcc00;border:1px solid #886600}
+.bn{background:#001a33;color:#33a6ff;border:1px solid #0066cc;font-size:12px;padding:10px}
+.bn.an{background:#003366;border-color:#33a6ff;color:#fff;box-shadow:0 0 8px #0066cc}
+.bh{background:#1a0033;color:#cc66ff;border:1px solid #6600cc;font-size:12px;padding:10px}
+.bw{background:#001d3d;color:#00b4d8;border:1px solid #0077b6;font-size:11px;padding:9px}
+.bc{background:#2b000a;color:#ff4d6d;border:1px solid #800020;font-size:11px;padding:8px}
+.bf{background:#002b20;color:#00ffcc;border:1px solid #008060;font-size:11px;padding:8px}
+.bcal{background:#2a1800;color:#ff9900;border:1px solid #995500;font-size:11px;padding:8px}
+.bcal.active{background:#ff9900;color:#000;border-color:#fff;animation:blink 1s infinite}
+.anc-btn{background:#002233;color:#ffcc00;border:1px solid #ffcc00;font-size:12px;padding:10px}
+.anc-btn.active{background:#665200;color:#fff;box-shadow:0 0 10px #ffcc00}
+.bpoi{background:#1a1a00;color:#ffee00;border:1px solid #888800;font-size:11px;padding:9px}
+
+@keyframes blink{0%{opacity:1;}50%{opacity:0.4;}100%{opacity:1;}}
+.br{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.br3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px}
+.on{opacity:1}.off{opacity:0.25}
+
+.viz{display:flex;gap:15px;align-items:center;justify-content:space-around}
+.cw{text-align:center;flex-shrink:0}
+.cdg{font-size:11px;color:#00f0ff;margin-top:3px;letter-spacing:1px}
+.rw{text-align:center;flex-shrink:0}
+.rdg{font-size:11px;color:#ffcc00;margin-top:3px;letter-spacing:1px}
+
+/* MetOcean Weather Card */
+.met-row{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid #0a2540;font-size:10px}
+.met-lbl{color:#3b6585;text-transform:uppercase;letter-spacing:1px}
+.met-val{color:#00f0ff;font-weight:bold}
+
+.gr{display:flex;justify-content:space-between;font-size:10px;margin:4px 0;align-items:center}
+.gl{color:#3b6585;font-size:9px;text-transform:uppercase;letter-spacing:1px}
+.gv{color:#00f0ff;font-weight:bold;font-size:11px}
+.gok{color:#00f0ff;font-weight:bold}.gno{color:#3b6585}
+#map{height:320px;border-radius:8px;border:1px solid #0b2f52;margin-top:8px;background:#020712}
+.mh{font-size:8px;color:#3b6585;text-align:center;margin-top:4px;letter-spacing:1px}
+.wpl{margin-top:8px;max-height:90px;overflow-y:auto}
+.wpi{display:flex;justify-content:space-between;align-items:center;font-size:10px;padding:4px 0;border-bottom:1px solid #0a2540;color:#33a6ff}
+.wpi.aw{color:#ffcc00;background:#0a2540;padding:4px 6px;border-radius:4px;margin:2px 0}
+.wpd{color:#ff4d6d;cursor:pointer;padding:0 6px;font-size:14px}
+
+/* POI List Container */
+.poil{margin-top:8px;max-height:80px;overflow-y:auto}
+.poii{display:flex;justify-content:space-between;align-items:center;font-size:10px;padding:4px 0;border-bottom:1px solid #0a2540;color:#ffee00}
+.poid{color:#ff4d6d;cursor:pointer;padding:0 6px;font-size:14px}
+
+#jw{position:relative;width:200px;height:200px;background:#020712;border:2px solid #00f0ff;border-radius:50%;margin:8px auto;touch-action:none;box-shadow:inset 0 0 15px rgba(0,240,255,0.2)}
+#jd{position:absolute;width:44px;height:44px;background:#00f0ff;border-radius:50%;top:78px;left:78px;pointer-events:none;box-shadow:0 0 10px #00f0ff}
+#jd.a{background:#ffcc00;box-shadow:0 0 10px #ffcc00}
+.ch{position:absolute;background:#0a2540}
+.chh{width:100%;height:1px;top:50%;left:0}
+.chv{width:1px;height:100%;left:50%;top:0}
+.jl{text-align:center;color:#3b6585;font-size:9px;margin-top:4px;letter-spacing:1px;text-transform:uppercase}
+
+/* Windy Modal */
+#windyModal{display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(2,7,18,0.92);z-index:9999;padding:10px}
+#windyIframe{width:100%;height:calc(100% - 45px);border:1px solid #00f0ff;border-radius:8px}
+
+.ft{text-align:center;color:#204060;font-size:9px;margin-top:8px;padding-bottom:8px;letter-spacing:2px}
+.cal-status{font-size:10px;color:#ff9900;text-align:center;margin-top:6px;font-weight:bold;letter-spacing:1px}
+
+/* Dark Marine Leaflet Controls */
+.leaflet-control-layers{background:#061326!important;border:1px solid #00f0ff!important;color:#00f0ff!important;font-family:'Courier New',monospace!important;font-size:10px!important;border-radius:6px!important}
+.leaflet-control-layers-expanded{padding:6px 10px!important}
+.leaflet-container .leaflet-popup-content-wrapper{background:#061326;border:1px solid #00f0ff;color:#00f0ff;font-family:'Courier New',monospace;font-size:11px;border-radius:6px}
+.leaflet-container .leaflet-popup-tip{background:#061326;border:1px solid #00f0ff}
+</style>
+</head>
+<body>
+
+<h1>&#x2B21; MAKER CREATION LAB &#x2B21;</h1>
+
+<!-- Alert Banners -->
+<div id='alertLeak' style='display:none;background:#2a0011;border:1px solid #ff0066;border-radius:8px;padding:8px;text-align:center;color:#ff4488;font-weight:bold;font-size:12px;margin-bottom:8px;animation:blink 0.8s infinite'>&#x26A0; HULL BREACH DETECTED &mdash; RETURNING TO BASE</div>
+<div id='alertCapsize' style='display:none;background:#2a0000;border:1px solid #ff0000;border-radius:8px;padding:8px;text-align:center;color:#ff4444;font-weight:bold;font-size:12px;margin-bottom:8px;animation:blink 0.5s infinite'>&#x26A0; CAPSIZE DETECTED &mdash; MOTORS HALTED</div>
+<div id='alertBatt' style='display:none;background:#2a1800;border:1px solid #ff9900;border-radius:8px;padding:8px;text-align:center;color:#ffcc00;font-weight:bold;font-size:12px;margin-bottom:8px;animation:blink 1s infinite'>&#x26A0; LOW BATTERY WARNING</div>
+
+<div class='card'>
+  <div class='thought' id='thought'>Connecting...</div>
+  <div class='sl' id='state'>[ -- ]</div>
+</div>
+
+<div class='card'>
+  <div class='ct'>Vessel Sensors &amp; Telemetry</div>
+  <div class='sg'>
+    <div class='sb'><div class='sv' id='vbat'>--</div><div class='svl'>Battery V</div></div>
+  </div>
+  <div class='sg-2'>
+    <div class='sb'><div class='sv' id='tof'>--</div><div class='svl'>Obstacle cm</div></div>
+    <div class='sb'><div class='sv' id='spd'>--</div><div class='svl'>Speed km/h</div></div>
+  </div>
+</div>
+
+<!-- 2S LiPo Power Telemetry -->
+<div class='card'>
+  <div class='ct'>Power Telemetry (2S LiPo)</div>
+  <div class='sg-4'>
+    <div class='sb'><div class='sv' id='vVolts'>--</div><div class='svl'>Volts</div></div>
+    <div class='sb'><div class='sv' id='vAmps'>--</div><div class='svl'>Amps</div></div>
+    <div class='sb'><div class='sv' id='vWatts'>--</div><div class='svl'>Watts</div></div>
+    <div class='sb'><div class='sv' id='vMah'>--</div><div class='svl'>mAh Used</div></div>
+  </div>
+  <div class='pwr-bar-bg'><div class='pwr-bar-fill' id='pwrFill'></div></div>
+</div>
+
+<!-- MetOcean Weather & Environmental Intelligence -->
+<div class='card'>
+  <div class='ct'>MetOcean &amp; Environmental Intelligence</div>
+  <div class='met-row'><span class='met-lbl'>Wind Speed &amp; Dir</span><span class='met-val' id='metWind'>-- kts @ --&deg;</span></div>
+  <div class='met-row'><span class='met-lbl'>Sea State (Roughness)</span><span class='met-val' id='metWave'>-- / 5</span></div>
+  <div class='met-row'><span class='met-lbl'>Swell Direction</span><span class='met-val' id='metSwell'>--&deg;</span></div>
+  <div class='met-row'><span class='met-lbl'>NOAA Tidal State</span><span class='met-val' id='metTide'>READY TO FETCH</span></div>
+  <div class='met-row'><span class='met-lbl'>Running Lights</span><span class='met-val' id='metLights'>AUTO (DAY)</span></div>
+  <div class='br' style='margin-top:8px'>
+    <button class='btn bw' onclick='fetchMetOcean()'>&#x1F300; REFRESH METOCEAN</button>
+    <button class='btn bn' onclick='openWindy()'>&#x1F32C; WINDY RADAR</button>
+  </div>
+</div>
+
+<!-- Navigation & Virtual Anchor -->
+<div class='card'>
+  <div class='ct'>Navigation &amp; Virtual Anchor</div>
+  <div class='np'>
+    <div class='nr'><span class='nl'>Status</span><span class='nv' id='ns'>IDLE</span></div>
+    <div class='nr'><span class='nl'>Waypoint</span><span class='nv' id='nw'>--</span></div>
+    <div class='nr'><span class='nl'>Distance</span><span class='nv' id='nd'>--</span></div>
+    <div class='nr'><span class='nl'>Bearing</span><span class='nv' id='nb2'>--</span></div>
+    <div class='nr'><span class='nl'>ETA</span><span class='nv' id='neta'>---</span></div>
+    <div class='nr'><span class='nl'>Anchor Drift</span><span class='nv' id='ancDrift'>--</span></div>
+    <div class='nb'><div class='nf' id='nbar' style='width:0%'></div></div>
+  </div>
+  <button class='btn anc-btn' id='btnAnchor' onclick='toggleAnchor()'>&#x2693; VIRTUAL ANCHOR MODE: OFF</button>
+</div>
+
+<div class='card'>
+  <div class='ct'>Compass Calibration &amp; Alignment</div>
+  <div class='br'>
+    <button class='btn bcal' id='bcal' onclick='recalNorth()'>&#x21BB; CALIBRATE NORTH</button>
+    <button class='btn bf' id='balign' onclick='alignNorth()'>&#x25B2; ALIGN TO NORTH</button>
+  </div>
+  <div class='cal-status' id='cal-status'>COMPASS OK</div>
+</div>
+
+<div class='card'>
+  <div class='ct'>IMU Calibration (Roll / Pitch / Capsize Sensor)</div>
+  <button class='btn bcal' id='bimucal' onclick='recalibrateImu()'>&#x21BB; RECALIBRATE IMU</button>
+  <div class='cal-status' id='imu-cal-status'>IMU OK</div>
+</div>
+
+<div class='card'>
+  <div class='ct'>PID Heading Tuning</div>
+  <div style='display:flex;gap:6px;margin-bottom:8px;'>
+    <div style='flex:1;'>
+      <label style='font-size:11px;opacity:0.7;'>Kp</label>
+      <input type='number' id='pidKpInput' step='0.01' style='width:100%;background:#111;color:#0f0;border:1px solid #333;border-radius:4px;padding:4px;font-size:13px;box-sizing:border-box;'>
+    </div>
+    <div style='flex:1;'>
+      <label style='font-size:11px;opacity:0.7;'>Ki</label>
+      <input type='number' id='pidKiInput' step='0.001' style='width:100%;background:#111;color:#0f0;border:1px solid #333;border-radius:4px;padding:4px;font-size:13px;box-sizing:border-box;'>
+    </div>
+    <div style='flex:1;'>
+      <label style='font-size:11px;opacity:0.7;'>Kd</label>
+      <input type='number' id='pidKdInput' step='0.01' style='width:100%;background:#111;color:#0f0;border:1px solid #333;border-radius:4px;padding:4px;font-size:13px;box-sizing:border-box;'>
+    </div>
+  </div>
+  <div class='br'>
+    <button class='btn bf' onclick='applyPidGains()'>APPLY GAINS</button>
+    <button class='btn bcal' id='bpidtoggle' onclick='togglePid()'>PID: ON</button>
+  </div>
+  <div class='cal-status' id='pid-status'>Kp -- &middot; Ki -- &middot; Kd --</div>
+</div>
+
+<div class='card'>
+  <div class='ct'>Heading &amp; Rudder Steering</div>
+  <div class='viz'>
+    <div class='cw'>
+      <canvas id='cc' width='110' height='110'></canvas>
+      <div class='cdg' id='cdg'>000&deg;</div>
+    </div>
+    <div class='rw'>
+      <canvas id='rc' width='110' height='110'></canvas>
+      <div class='rdg' id='rdg'>RUDDER: 0&deg;</div>
+    </div>
+  </div>
+</div>
+
+<!-- Artificial Horizon (Pitch & Roll) -->
+<div class='card'>
+  <div class='ct'>Vessel Attitude &mdash; Artificial Horizon</div>
+  <div class='viz'>
+    <div class='cw'>
+      <canvas id='ahc' width='220' height='180'></canvas>
+      <div class='cdg' id='ahdg'>P: 0&deg; | R: 0&deg;</div>
+    </div>
+  </div>
+</div>
+
+<div class='card'>
+  <div class='ct'>RC Receiver Status</div>
+  <div class='sg-4'>
+    <div class='sb'><div class='sv' id='rcStat'>--</div><div class='svl'>RC Link</div></div>
+    <div class='sb'><div class='sv' id='rcModeDisp'>--</div><div class='svl'>RC Mode</div></div>
+    <div class='sb'><div class='sv' id='rcCh1Disp'>--</div><div class='svl'>Throttle</div></div>
+    <div class='sb'><div class='sv' id='rcCh2Disp'>--</div><div class='svl'>Steering</div></div>
+  </div>
+  <div style='display:flex;gap:6px;margin-top:6px;font-size:9px;color:#3b6585;justify-content:space-around;text-transform:uppercase;letter-spacing:1px'>
+    <span>CH3: Mode</span><span>CH4: RTH</span><span>CH5: E-Stop</span><span>CH6: Anchor</span>
+  </div>
+</div>
+
+<div class='card'>
+  <div class='ct'>Controls</div>
+  <button class='btn bs' id='bstop' onclick='eStop()'>&#x2B1B; EMERGENCY STOP</button>
+  <div class='br' style='margin-top:5px'>
+    <button class='btn ba' id='bauto' onclick='setMode("auto")'>AUTO</button>
+    <button class='btn bm' id='bman' onclick='setMode("manual")'>MANUAL</button>
+  </div>
+</div>
+
+<div class='card'>
+  <div class='ct'>Joystick &mdash; Manual Mode</div>
+  <div id='jw'><div class='ch chh'></div><div class='ch chv'></div><div id='jd'></div></div>
+  <div class='jl'>Drag to steer &middot; release to stop</div>
+</div>
+
+<div class='card'>
+  <div class='ct'>GPS &amp; Nautical Map Interface</div>
+  <div class='gr'><span class='gl'>Status</span><span id='gst' class='gno'>No GPS Fix</span></div>
+  <div class='gr'><span class='gl'>Position</span><span class='gv' id='gpos'>--</span></div>
+  <div class='gr'><span class='gl'>Altitude</span><span class='gv' id='galt'>--</span></div>
+  <div class='gr'><span class='gl'>Satellites</span><span class='gv' id='gsat'>--</span></div>
+  <div class='gr'><span class='gl'>Speed</span><span class='gv' id='gspd'>--</span></div>
+  <div class='gr'><span class='gl'>Home dist</span><span class='gv' id='ghd'>--</span></div>
+  <div id='map'></div>
+  <div class='mh'>TAP MAP TO ADD WAYPOINT &middot; CYAN=HOME &middot; ORANGE=TARGET &middot; YELLOW=POI</div>
+  
+  <div class='br' style='margin-top:8px'>
+    <button class='btn bn' id='bnav' onclick='startNav()'>&#x25B6; START NAV</button>
+    <button class='btn bh' onclick='goHome()'>&#x2302; RETURN HOME</button>
+  </div>
+  <div class='br3' style='margin-top:5px'>
+    <button class='btn bw' onclick='setWP()'>+ SET WP</button>
+    <button class='btn bpoi' onclick='addCurrentAsPOI()'>&#x2605; + MARK POI</button>
+    <button class='btn bf' onclick='generateSurveyGrid()'>&#x1F5FA; LAWNMOWER</button>
+  </div>
+  <div class='br' style='margin-top:5px'>
+    <button class='btn bc' onclick='clearWPs()'>&#x2715; CLEAR WPs</button>
+    <button class='btn bc' onclick='clearPOIs()'>&#x2715; CLEAR POIs</button>
+  </div>
+  <div style='margin-top:5px'>
+    <button class='btn bf' id='bfollow' onclick='toggleFollow()'>>> FOLLOW BOAT</button>
+  </div>
+  <div class='br' style='margin-top:5px'>
+    <button class='btn bf' onclick='exportSurveyCSV()'>&#x1F4BE; EXPORT CSV LOG</button>
+    <button class='btn bw' onclick='clearLog()'>&#x1F5D1; CLEAR LOG</button>
+  </div>
+  <div class='wpl' id='wpl'></div>
+  <div class='poil' id='poil'></div>
+</div>
+
+<!-- Windy Modal Embed -->
+<div id='windyModal'>
+  <button class='btn bc' style='margin-bottom:6px' onclick='closeWindy()'>CLOSE WINDY OVERLAY</button>
+  <iframe id='windyIframe' src=''></iframe>
+</div>
+
+<div class='ft'>MCL MARINE GCS V4 &middot; <span id='cs'>CONNECTING...</span> &middot; <span id='devTime'>--:--:--</span></div>
+
+<script>
+var ws, isMan=false, isStopped=false, hasGPS=false, isNav=false;
+var jA=false, jS={x:0, y:0};
+var map=null, rMk=null, hMk=null, trail=null, wpMk=[], poiMk=[], tgtLine=null, wpRouteLine=null;
+var followRobot=false, lastHdg=0, smoothHdg=0, smoothRudder=0, lastWpHash="";
+var currentLat=0, currentLng=0;
+var anchorModeEnabled = false;
+var telemetryLog = [];
+var savedPOIs = [];
+var currentWindSpeed = null, currentWindDir = null; // kts, deg — from fetchMetOcean()
+var missionActive = false, prevMissionActive = false; // tracks navigating/returning for wind auto-refresh
+var pidValuesLoaded = false; // only pre-fill the PID inputs once, so we don't overwrite mid-edit
+
+var radarLayer=null, openSeaMapLayer=null, gebcoDepthLayer=null;
+
+function makeRobotIcon(deg) {
+  var svg='<svg id="rSvg" width="28" height="28" viewBox="0 0 28 28" xmlns="http://www.w3.org/2000/svg">';
+  svg+='<g transform="rotate('+deg+',14,14)">';
+  svg+='<polygon points="14,2 22,24 14,20 6,24" fill="#00f0ff" stroke="#ffffff" stroke-width="1.5"/>';
+  svg+='<circle cx="14" cy="14" r="3" fill="#ffffff"/>';
+  svg+='</g></svg>';
+  return L.divIcon({html:svg, iconSize:[28,28], iconAnchor:[14,14], className:''});
+}
+
+function connect(){
+  ws=new WebSocket('ws://'+location.hostname+':81/');
+  ws.onopen=function(){document.getElementById('cs').textContent='CONNECTED';};
+  ws.onclose=function(){document.getElementById('cs').textContent='RECONNECTING...';setTimeout(connect,2000);};
+  ws.onerror=function(){ws.close();};
+  ws.onmessage=function(e){try{upd(JSON.parse(e.data));}catch(x){}};
+}
+
+function send(m){if(ws&&ws.readyState===1)ws.send(JSON.stringify(m));}
+function eStop(){send({cmd:isStopped?'resume':'stop'});}
+function setMode(m){send({cmd:'mode',value:m});}
+function setWP(){send({cmd:'set_waypoint'});}
+function goHome(){send({cmd:'return_home'});}
+function clearWPs(){send({cmd:'clear_waypoints'});}
+function delWP(i){send({cmd:'delete_waypoint',idx:i});}
+function startNav(){send({cmd:isNav?'stop_nav':'start_nav'});}
+function recalNorth(){send({cmd:'recalibrate_north'});}
+function alignNorth(){send({cmd:'align_north'});}
+function recalibrateImu(){
+  if(!confirm('Boat must be still and level. Recalibrate IMU now?')) return;
+  send({cmd:'recalibrate_imu'});
+}
+
+var pidCurrentlyEnabled = true; // updated from the boat's own status once connected
+
+function applyPidGains(){
+  var kp = parseFloat(document.getElementById('pidKpInput').value);
+  var ki = parseFloat(document.getElementById('pidKiInput').value);
+  var kd = parseFloat(document.getElementById('pidKdInput').value);
+  var payload = {cmd:'set_pid'};
+  if(!isNaN(kp)) payload.kp = kp;
+  if(!isNaN(ki)) payload.ki = ki;
+  if(!isNaN(kd)) payload.kd = kd;
+  send(payload);
+}
+
+function togglePid(){
+  pidCurrentlyEnabled = !pidCurrentlyEnabled;
+  send({cmd:'set_pid', enabled: pidCurrentlyEnabled});
+}
+
+function toggleAnchor() {
+  anchorModeEnabled = !anchorModeEnabled;
+  var b = document.getElementById('btnAnchor');
+  b.textContent = anchorModeEnabled ? '\u2693 VIRTUAL ANCHOR MODE: ON' : '\u2693 VIRTUAL ANCHOR MODE: OFF';
+  b.className = 'btn anc-btn' + (anchorModeEnabled ? ' active' : '');
+  send({cmd: anchorModeEnabled ? 'anchor_drop' : 'anchor_lift'});
+}
+
+function toggleFollow(){
+  followRobot=!followRobot;
+  var b=document.getElementById('bfollow');
+  b.textContent=followRobot?'>> FOLLOWING':'>> FOLLOW BOAT';
+  b.style.borderColor=followRobot?'#00f0ff':'#008060';
+  b.style.color=followRobot?'#00f0ff':'#00ffcc';
+}
+
+function addCurrentAsPOI() {
+  if(currentLat === 0 && currentLng === 0) { alert('GPS Fix required to drop POI!'); return; }
+  var defaultName = 'POI ' + (savedPOIs.length + 1);
+  var customName = prompt('Enter Name / Label for Point of Interest:', defaultName);
+  if(customName === null) return;
+  
+  savedPOIs.push({
+    name: customName || defaultName,
+    lat: currentLat,
+    lng: currentLng
+  });
+  renderPOIs();
+}
+
+function delPOI(i) {
+  savedPOIs.splice(i, 1);
+  renderPOIs();
+}
+
+function clearPOIs() {
+  savedPOIs = [];
+  renderPOIs();
+}
+
+function renderPOIs() {
+  poiMk.forEach(function(m){if(map)map.removeLayer(m);}); poiMk=[];
+  var list=document.getElementById('poil'); list.innerHTML='';
+  
+  savedPOIs.forEach(function(poi, i){
+    if(map){
+      var ico=L.divIcon({html:'<div style="background:#ffee00;color:#000;border-radius:50%;width:20px;height:20px;text-align:center;line-height:20px;font-size:11px;font-weight:bold">&#x2605;</div>',iconAnchor:[10,10]});
+      poiMk.push(L.marker([poi.lat,poi.lng],{icon:ico}).addTo(map).bindPopup('<b>POI: '+poi.name+'</b><br>Lat: '+poi.lat.toFixed(5)+'<br>Lng: '+poi.lng.toFixed(5)));
+    }
+    var el=document.createElement('div');
+    el.className='poii';
+    el.innerHTML='&#x2605; '+poi.name+': '+poi.lat.toFixed(5)+', '+poi.lng.toFixed(5)+'<span class="poid" onclick="delPOI('+i+')">&#x2715;</span>';
+    list.appendChild(el);
+  });
+}
+
+function upd(d){
+  document.getElementById('thought').textContent=d.thought||'...';
+  document.getElementById('state').textContent='[ '+(d.state||'--')+' ]';
+  
+  // Match .ino field names: voltage(V), current(mA), power(mW), battPct(%)
+  var volts = d.voltage || 0.0;
+  var amps  = (d.current || 0) / 1000.0;
+  var watts = (d.power   || 0) / 1000.0;
+  var pct   = d.battPct  || 0;
+
+  sv('vbat', volts > 0 ? volts.toFixed(1)+'V' : '--', volts < 7.2 ? 'd' : volts < 7.6 ? 'w' : '');
+  document.getElementById('vVolts').textContent = volts > 0 ? volts.toFixed(2)+'V' : '--';
+  document.getElementById('vVolts').className = 'sv ' + (volts < 7.2 ? 'd' : volts < 7.6 ? 'w' : 'g');
+  document.getElementById('vAmps').textContent  = amps  > 0 ? amps.toFixed(2)+'A'  : '--';
+  document.getElementById('vWatts').textContent = watts > 0 ? watts.toFixed(1)+'W' : '--';
+  document.getElementById('vMah').textContent   = '--';
+  document.getElementById('pwrFill').style.width = pct + '%';
+
+  sv('tof',d.tof>=999?'MAX':d.tof,d.tof<25?'d':d.tof<55?'w':'');
+  sv('spd',d.gpsValid?d.gpsSpeed.toFixed(1):'--','');
+  
+  lastHdg=d.hdg||0;
+  isNav=d.navigating;
+  
+  var csEl = document.getElementById('cal-status');
+  var btnCal = document.getElementById('bcal');
+  if(d.calibrating){
+    csEl.textContent = "CALIBRATING COMPASS... ROTATE BOAT 360\u00B0";
+    csEl.style.color = "#ff9900";
+    btnCal.classList.add('active');
+  } else if(d.aligning){
+    csEl.textContent = "ALIGNING VESSEL TO NORTH...";
+    csEl.style.color = "#00f0ff";
+    btnCal.classList.remove('active');
+  } else {
+    var offset = d.compassMountOffset;
+    csEl.textContent = (offset !== undefined && offset !== 0)
+      ? ("COMPASS READY \u2014 aligned, offset " + offset + "\u00B0")
+      : "COMPASS READY \u2014 not aligned to North yet";
+    csEl.style.color = "#00ffcc";
+    btnCal.classList.remove('active');
+  }
+
+  var imuEl = document.getElementById('imu-cal-status');
+  var btnImuCal = document.getElementById('bimucal');
+  if(imuEl && btnImuCal){
+    if(d.imuCalibrating){
+      var secsLeft = d.imuCalSecondsLeft || 0;
+      imuEl.textContent = secsLeft>0 ? ("HOLD STILL... "+secsLeft+"s") : "CALIBRATING IMU...";
+      imuEl.style.color = "#ff9900";
+      btnImuCal.disabled = true;
+      btnImuCal.classList.add('active');
+    } else {
+      imuEl.textContent = "IMU OK";
+      imuEl.style.color = "#00ffcc";
+      btnImuCal.disabled = false;
+      btnImuCal.classList.remove('active');
+    }
+  }
+
+  if(d.pidKp !== undefined){
+    pidCurrentlyEnabled = !!d.pidEnabled;
+    if(!pidValuesLoaded){
+      document.getElementById('pidKpInput').value = d.pidKp;
+      document.getElementById('pidKiInput').value = d.pidKi;
+      document.getElementById('pidKdInput').value = d.pidKd;
+      pidValuesLoaded = true;
+    }
+    var pidStatusEl = document.getElementById('pid-status');
+    var pidBtn = document.getElementById('bpidtoggle');
+    if(pidStatusEl){
+      pidStatusEl.textContent = 'Kp ' + d.pidKp + ' \u00B7 Ki ' + d.pidKi + ' \u00B7 Kd ' + d.pidKd +
+        (d.pidEnabled ? '' : ' \u2014 PID OFF (straight drive only)');
+      pidStatusEl.style.color = d.pidEnabled ? '#00ffcc' : '#ff9900';
+    }
+    if(pidBtn){
+      pidBtn.textContent = d.pidEnabled ? 'PID: ON' : 'PID: OFF';
+      pidBtn.classList.toggle('active', !d.pidEnabled);
+    }
+  }
+
+  // Device clock (NTP-synced on the ESP32, falls back to --:--:-- until synced)
+  var devTimeEl = document.getElementById('devTime');
+  if(devTimeEl) devTimeEl.textContent = d.timeSynced ? d.timeStr : 'TIME NOT SYNCED';
+
+  // Wind auto-refresh during a mission — fetch once as a mission starts,
+  // then every 10 minutes for as long as it's still active.
+  missionActive = !!(d.navigating || d.returning);
+  if(missionActive && !prevMissionActive) fetchMetOcean();
+  prevMissionActive = missionActive;
+
+  var ns=document.getElementById('ns');
+  if(d.anchorHold) {
+    ns.textContent = 'ANCHORED'; ns.className = 'nv act';
+    document.getElementById('ancDrift').textContent = (d.anchorDrift||0).toFixed(1) + 'm';
+  } else {
+    document.getElementById('ancDrift').textContent = '--';
+    if(d.navigating){
+      ns.textContent='NAVIGATING'; ns.className='nv act';
+      document.getElementById('nw').textContent='WP '+(d.currentWP+1)+' / '+d.waypointCount;
+      document.getElementById('nd').textContent=d.wpDist>0?Math.round(d.wpDist)+'m':'--';
+      document.getElementById('nb2').textContent=d.wpBearing>0?Math.round(d.wpBearing)+'deg':'--';
+      document.getElementById('neta').textContent=fmtETA(d.wpETA);
+      document.getElementById('nbar').style.width=Math.min(100,Math.max(0,(1-(d.wpDist/200))*100))+'%';
+    } else if(d.returning){
+      ns.textContent='GOING HOME'; ns.className='nv act';
+      document.getElementById('neta').textContent='---';
+    } else {
+      ns.textContent='IDLE'; ns.className='nv';
+      document.getElementById('nw').textContent='--';
+      document.getElementById('nd').textContent='--';
+      document.getElementById('nb2').textContent='--';
+      document.getElementById('neta').textContent='---';
+      document.getElementById('nbar').style.width='0%';
+    }
+  }
+  
+  var bn=document.getElementById('bnav');
+  bn.textContent=isNav?'STOP NAV':'START NAV';
+  bn.className='btn bn'+(isNav?' an':'');
+  
+  drawCompass(d.hdg||0);
+  document.getElementById('cdg').textContent=String(Math.round(d.hdg||0)).padStart(3,'0')+'deg';
+  
+  var rudderEst=0;
+  if(d.navigating && d.wpBearing && d.hdg){
+    var hErr=d.wpBearing-d.hdg;
+    while(hErr>180)hErr-=360; while(hErr<-180)hErr+=360;
+    rudderEst=Math.max(-45,Math.min(45,hErr));
+  }
+  drawRudder(rudderEst);
+  var rAng=Math.round(rudderEst);
+  document.getElementById('rdg').textContent='RUDDER: '+(rAng>0?'+':'')+rAng+'deg';
+
+  var pitchVal = d.pitchFast !== undefined ? d.pitchFast : (d.pitch || 0.0);
+  var rollVal = d.rollFast !== undefined ? d.rollFast : (d.roll || 0.0);
+  drawArtificialHorizon(pitchVal, rollVal);
+  document.getElementById('ahdg').textContent = 'P: ' + pitchVal.toFixed(1) + '\u00B0 | R: ' + rollVal.toFixed(1) + '\u00B0';
+
+  isMan=d.manual; isStopped=d.emergency;
+
+  // RC Status — matches .ino fields: rcConnected, rcMode, rcCh1, rcCh2
+  if(d.rcConnected !== undefined){
+    var rcEl = document.getElementById('rcStat');
+    if(rcEl){
+      rcEl.textContent = d.rcConnected ? 'ONLINE' : 'OFFLINE';
+      rcEl.className = 'sv ' + (d.rcConnected ? 'g' : 'd');
+    }
+    var rcMd = document.getElementById('rcModeDisp');
+    if(rcMd){ rcMd.textContent = d.rcMode || '--'; rcMd.className = 'sv '+(d.rcMode==='MANUAL'?'w':'g');}
+    var rc1 = document.getElementById('rcCh1Disp');
+    if(rc1) rc1.textContent = d.rcCh1 > 800 ? d.rcCh1 : '--';
+    var rc2 = document.getElementById('rcCh2Disp');
+    if(rc2) rc2.textContent = d.rcCh2 > 800 ? d.rcCh2 : '--';
+  }
+
+  // Alert banners
+  var alLeak = document.getElementById('alertLeak');
+  var alCap  = document.getElementById('alertCapsize');
+  var alBatt = document.getElementById('alertBatt');
+  if(alLeak) alLeak.style.display = d.leakAlert  ? 'block' : 'none';
+  if(alCap)  alCap.style.display  = d.capsize    ? 'block' : 'none';
+  if(alBatt) alBatt.style.display = d.lowBatt    ? 'block' : 'none';
+
+  // Nav light status from .ino NeoPixel
+  var lightEl = document.getElementById('metLights');
+  if(lightEl){
+    if(d.emergency)         lightEl.textContent = 'EMERGENCY  BLUE FLASH';
+    else if(d.capsize)      lightEl.textContent = 'CAPSIZE  RED FLASH';
+    else if(d.leakAlert)    lightEl.textContent = 'LEAK  RED/AMBER FLASH';
+    else if(d.anchorHold)   lightEl.textContent = 'ANCHOR  WHITE PULSE';
+    else if(d.navigating)   lightEl.textContent = 'NAV  GREEN/RED/WHITE';
+    else if(d.returning)    lightEl.textContent = 'RTH  WHITE FLASH';
+    else if(d.manual)       lightEl.textContent = 'MANUAL  NAV LIGHTS';
+    else                    lightEl.textContent = 'IDLE  AMBER BREATHE';
+  }
+
+  // Wave roughness (RMS accel index 0-5) from .ino
+  var waveEl = document.getElementById('metWave');
+  if(waveEl && d.roughness !== undefined) waveEl.textContent = d.roughness.toFixed(1)+' / 5 \u2014 '+(d.roughnessLabel||'--');
+
+  // Obstacle blocking indicator
+  if(d.obstacleBlocking !== undefined){
+    var tofEl = document.getElementById('tof');
+    if(tofEl) tofEl.className = 'sv ' + (d.obstacleBlocking ? 'd' : '');
+  }
+
+  var bs=document.getElementById('bstop');
+  bs.textContent=isStopped?'RESUME AUTO':'EMERGENCY STOP';
+  bs.className='btn bs'+(isStopped?' stp':'');
+  document.getElementById('bauto').className='btn ba '+((!isMan&&!isStopped)?'on':'off');
+  document.getElementById('bman').className='btn bm '+(isMan&&!isStopped?'on':'off');
+  
+  hasGPS=d.gpsValid;
+  if(hasGPS){
+    currentLat = d.gpsLat;
+    currentLng = d.gpsLng;
+    
+    telemetryLog.push({
+      time: (d.timeSynced && d.isoTime) ? d.isoTime : new Date().toISOString(),
+      lat: currentLat, lng: currentLng,
+      vbat: volts, speed: d.gpsSpeed||0,
+      roughness: d.roughness!==undefined ? d.roughness.toFixed(2) : '',
+      roughnessLabel: d.roughnessLabel||'',
+      windSpeed: currentWindSpeed!==null ? currentWindSpeed : '',
+      windDir: currentWindDir!==null ? currentWindDir : ''
+    });
+    if(telemetryLog.length > 2000) telemetryLog.shift();
+
+    updateRunningLights(currentLat, currentLng);
+
+    document.getElementById('gst').textContent='GPS LOCK ('+d.gpsSats+' SATS)';
+    document.getElementById('gst').className='gok';
+    document.getElementById('gpos').textContent=d.gpsLat.toFixed(6)+', '+d.gpsLng.toFixed(6);
+    document.getElementById('galt').textContent=(d.gpsAlt||0).toFixed(1)+'m';
+    document.getElementById('gsat').textContent=d.gpsSats;
+    document.getElementById('gspd').textContent=(d.gpsSpeed||0).toFixed(1)+' km/h';
+    if(d.homeSet){
+      var dx=d.gpsLat-d.homeLat, dy=d.gpsLng-d.homeLng;
+      document.getElementById('ghd').textContent=Math.round(Math.sqrt(dx*dx+dy*dy)*111000)+'m';
+    }
+    updMap(d);
+  } else {
+    document.getElementById('gst').textContent='NO GPS FIX';
+    document.getElementById('gst').className='gno';
+    ['gpos','galt','gsat','gspd','ghd'].forEach(function(i){document.getElementById(i).textContent='--';});
+  }
+  
+  if(d.waypoints) updWP(d.waypoints, d.currentWP, d.navigating);
+  if(d.trail && hasGPS && trail) trail.setLatLngs(d.trail.map(function(p){return[p.lat,p.lng];}));
+}
+
+function sv(id,v,c){var e=document.getElementById(id);e.textContent=v;e.className='sv'+(c?' '+c:'');}
+
+function fmtETA(sec){
+  if(sec===undefined||sec===null||sec<0) return '---';
+  sec=Math.round(sec);
+  var m=Math.floor(sec/60), s=sec%60;
+  return m+'m '+s+'s';
+}
+
+var cctx=null;
+function drawCompass(deg){
+  if(!cctx) cctx=document.getElementById('cc').getContext('2d');
+  
+  var diff = deg - smoothHdg;
+  while (diff < -180) diff += 360;
+  while (diff > 180) diff -= 360;
+  smoothHdg += diff * 0.35;
+
+  var c=cctx, cx=55, cy=55, r=48;
+  c.clearRect(0,0,110,110);
+  c.beginPath(); c.arc(cx,cy,r,0,Math.PI*2); c.strokeStyle='#00f0ff'; c.lineWidth=2; c.stroke();
+  c.beginPath(); c.arc(cx,cy,r-10,0,Math.PI*2); c.strokeStyle='#0a2540'; c.lineWidth=1; c.stroke();
+  for(var i=0; i<36; i++){
+    var a=i*10*Math.PI/180, l=i%9===0?9:i%3===0?5:2;
+    c.beginPath();
+    c.moveTo(cx+Math.sin(a)*(r-1), cy-Math.cos(a)*(r-1));
+    c.lineTo(cx+Math.sin(a)*(r-1-l), cy-Math.cos(a)*(r-1-l));
+    c.strokeStyle=i%9===0?'#00f0ff':'#0b2f52'; c.lineWidth=i%9===0?1.5:1; c.stroke();
+  }
+  c.font='bold 9px Courier New'; c.textAlign='center'; c.textBaseline='middle';
+  c.fillStyle='#00f0ff'; c.fillText('N',cx,cy-r+8);
+  c.fillStyle='#3b6585'; c.fillText('S',cx,cy+r-8); c.fillStyle='#3b6585'; c.fillText('E',cx+r-8,cy); c.fillText('W',cx-r+8,cy);
+  
+  var rad=smoothHdg*Math.PI/180;
+  c.beginPath(); c.moveTo(cx-Math.sin(rad)*6, cy+Math.cos(rad)*6);
+  c.lineTo(cx+Math.sin(rad)*(r-13), cy-Math.cos(rad)*(r-13));
+  c.strokeStyle='#ff3355'; c.lineWidth=2.5; c.stroke();
+  c.beginPath(); c.moveTo(cx-Math.sin(rad)*6, cy+Math.cos(rad)*6);
+  c.lineTo(cx-Math.sin(rad)*20, cy+Math.cos(rad)*20);
+  c.strokeStyle='#0b2f52'; c.lineWidth=2; c.stroke();
+  c.beginPath(); c.arc(cx,cy,5,0,Math.PI*2); c.fillStyle='#00f0ff'; c.fill();
+}
+
+var rctx=null;
+function drawRudder(deg){
+  if(!rctx) rctx=document.getElementById('rc').getContext('2d');
+  
+  smoothRudder += (deg - smoothRudder) * 0.35;
+  
+  var c=rctx, cx=55, cy=55, r=48;
+  c.clearRect(0,0,110,110);
+  
+  c.beginPath(); c.arc(cx,cy,r,0,Math.PI*2); c.strokeStyle='#886600'; c.lineWidth=2; c.stroke();
+  c.beginPath(); c.arc(cx,cy,r-10,0,Math.PI*2); c.strokeStyle='#0a2540'; c.lineWidth=1; c.stroke();
+  
+  c.font='bold 8px Courier New'; c.textAlign='center'; c.textBaseline='middle';
+  c.fillStyle='#ffcc00'; c.fillText('PORT',cx-28,cy-r+14); c.fillText('STBD',cx+28,cy-r+14);
+  
+  var rad=smoothRudder*Math.PI/180;
+  c.beginPath(); c.moveTo(cx, cy+15);
+  c.lineTo(cx+Math.sin(rad)*(r-12), cy-Math.cos(rad)*(r-12));
+  c.strokeStyle='#ffcc00'; c.lineWidth=3; c.stroke();
+  
+  c.beginPath(); c.arc(cx,cy+15,4,0,Math.PI*2); c.fillStyle='#ffcc00'; c.fill();
+}
+
+var ahctx=null, smoothPitch=0, smoothRoll=0;
+function drawArtificialHorizon(pitch, roll){
+  if(!ahctx) ahctx=document.getElementById('ahc').getContext('2d');
+  smoothPitch += (pitch - smoothPitch) * 0.25;
+  smoothRoll  += (roll  - smoothRoll)  * 0.25;
+  var c=ahctx, W=220, H=180, cx=110, cy=90, r=82;
+  c.clearRect(0,0,W,H);
+  c.save();
+  c.beginPath(); c.arc(cx,cy,r,0,Math.PI*2); c.clip();
+  c.save();
+  c.translate(cx,cy);
+  c.rotate(-smoothRoll*Math.PI/180);
+  var pOff=smoothPitch*3.2;
+  var skyGrad=c.createLinearGradient(0,-r+pOff,0,pOff);
+  skyGrad.addColorStop(0,'#001833'); skyGrad.addColorStop(1,'#004488');
+  c.fillStyle=skyGrad; c.fillRect(-r*2,-r*2+pOff,r*4,r*4);
+  var gndGrad=c.createLinearGradient(0,pOff,0,r);
+  gndGrad.addColorStop(0,'#3a1800'); gndGrad.addColorStop(1,'#1a0a00');
+  c.fillStyle=gndGrad; c.fillRect(-r*2,pOff,r*4,r*4);
+  c.beginPath(); c.moveTo(-r*2,pOff); c.lineTo(r*2,pOff);
+  c.strokeStyle='#00f0ff'; c.lineWidth=2; c.stroke();
+  c.font='bold 9px Courier New'; c.textAlign='center'; c.textBaseline='middle';
+  for(var p=-60;p<=60;p+=10){
+    if(p===0)continue;
+    var y=pOff-(p*3.2);
+    var w=p%30===0?40:p%20===0?28:16;
+    var col=p%30===0?'#00f0ff':p%20===0?'rgba(0,240,255,0.7)':'rgba(0,240,255,0.4)';
+    c.beginPath(); c.moveTo(-w,y); c.lineTo(w,y);
+    c.strokeStyle=col; c.lineWidth=p%30===0?1.5:1; c.stroke();
+    if(p%20===0){c.fillStyle='#00f0ff';c.fillText(Math.abs(p),w+14,y);c.fillText(Math.abs(p),-w-14,y);}
+  }
+  c.restore();
+  c.strokeStyle='#ffcc00'; c.lineWidth=2.5;
+  c.beginPath(); c.moveTo(cx-60,cy); c.lineTo(cx-22,cy); c.lineTo(cx-22,cy+8); c.lineTo(cx-28,cy+8); c.stroke();
+  c.beginPath(); c.moveTo(cx+60,cy); c.lineTo(cx+22,cy); c.lineTo(cx+22,cy+8); c.lineTo(cx+28,cy+8); c.stroke();
+  c.beginPath(); c.arc(cx,cy,4,0,Math.PI*2); c.fillStyle='#ffcc00'; c.fill();
+  c.beginPath(); c.moveTo(cx,cy-4); c.lineTo(cx,cy-10); c.strokeStyle='#ffcc00'; c.stroke();
+  var arcR=r-8;
+  [-60,-45,-30,-20,-10,0,10,20,30,45,60].forEach(function(deg){
+    var a=(deg-90)*Math.PI/180;
+    var len=deg%30===0?12:deg===0?16:7;
+    c.beginPath();
+    c.moveTo(cx+Math.cos(a)*arcR,cy+Math.sin(a)*arcR);
+    c.lineTo(cx+Math.cos(a)*(arcR-len),cy+Math.sin(a)*(arcR-len));
+    c.strokeStyle=deg===0?'#ffcc00':'rgba(0,240,255,0.7)';
+    c.lineWidth=deg%30===0?2:1; c.stroke();
+    if(deg%30===0&&deg!==0){
+      c.fillStyle='rgba(0,240,255,0.8)'; c.font='8px Courier New';
+      c.fillText(Math.abs(deg),cx+Math.cos(a)*(arcR-22),cy+Math.sin(a)*(arcR-22));
+    }
+  });
+  c.save(); c.translate(cx,cy); c.rotate(smoothRoll*Math.PI/180);
+  c.beginPath(); c.moveTo(0,-(arcR-4)); c.lineTo(-7,-(arcR-18)); c.lineTo(7,-(arcR-18)); c.closePath();
+  c.fillStyle='#ffcc00'; c.fill(); c.restore();
+  c.beginPath(); c.arc(cx,cy,r,0,Math.PI*2); c.strokeStyle='#00f0ff'; c.lineWidth=2; c.stroke();
+  c.restore();
+}
+
+var hIco=L.divIcon({html:'<div style="font-size:22px;line-height:1;color:#00f0ff">&#x2302;</div>', iconAnchor:[11,20]});
+
+function updateRainViewerRadar() {
+  fetch('https://api.rainviewer.com/public/weather-maps.json')
+    .then(function(res){ return res.json(); })
+    .then(function(data){
+      if(data && data.radar && data.radar.past && data.radar.past.length > 0) {
+        var latestTimestamp = data.radar.past[data.radar.past.length - 1].time;
+        var newTileUrl = 'https://tilecache.rainviewer.com/v2/radar/' + latestTimestamp + '/256/{z}/{x}/{y}/2/1_1.png';
+        if(!radarLayer) {
+          radarLayer = L.tileLayer(newTileUrl, { opacity: 0.6, attribution: 'RainViewer' });
+        } else {
+          radarLayer.setUrl(newTileUrl);
+        }
+      }
+    })
+    .catch(function(err){ console.log("RainViewer fetch failed:", err); });
+}
+
+function initMap(){
+  if(map) return;
+  var mapEl = document.getElementById('map');
+  if(!mapEl) return;
+  
+  var streetMap = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 22 });
+  var satelliteMap = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 });
+  var topoMap = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17 });
+  
+  openSeaMapLayer = L.tileLayer('https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png', { maxZoom: 18, attribution: 'OpenSeaMap' });
+  gebcoDepthLayer = L.tileLayer.wms('https://wms.gebco.net/mapserv?', {
+    layers: 'GEBCO_LATEST',
+    format: 'image/png',
+    transparent: true,
+    attribution: 'GEBCO'
+  });
+
+  radarLayer = L.tileLayer('', { opacity: 0.6, attribution: 'RainViewer' });
+  updateRainViewerRadar();
+  setInterval(updateRainViewerRadar, 300000);
+
+  map = L.map('map', { zoomControl: false, layers: [satelliteMap, openSeaMapLayer] }).setView([0,0], 2);
+
+  var baseMaps = { "Satellite": satelliteMap, "Topographic": topoMap, "Street": streetMap };
+  var overlayMaps = { "Live Radar": radarLayer, "OpenSeaMap Marks": openSeaMapLayer, "GEBCO Bathymetry": gebcoDepthLayer };
+
+  L.control.layers(baseMaps, overlayMaps, { position: 'topright' }).addTo(map);
+
+  trail=L.polyline([],{color:'#00f0ff',weight:2,opacity:0.6,dashArray:'4,4'}).addTo(map);
+  tgtLine=L.polyline([],{color:'#ff9900',weight:1,opacity:0.6,dashArray:'6,6'}).addTo(map);
+  wpRouteLine=L.polyline([],{color:'#ff3355',weight:2,opacity:0.8}).addTo(map);
+  
+  map.on('click', function(e){
+    send({cmd: 'add_wp_coords', lat: e.latlng.lat, lng: e.latlng.lng});
+  });
+
+  setTimeout(function(){ map.invalidateSize(); }, 500);
+}
+
+function updMap(d){
+  if(!map) return;
+  var ll=[d.gpsLat, d.gpsLng];
+  var popTxt = '<b>MCL BOAT</b><br>HDG: ' + Math.round(d.hdg||0) + '&deg;<br>SATS: ' + (d.gpsSats||0) + '<br>SPD: ' + (d.gpsSpeed||0).toFixed(1) + ' km/h';
+
+  if(!rMk){
+    rMk=L.marker(ll,{icon:makeRobotIcon(d.hdg||0), zIndexOffset:1000}).addTo(map).bindPopup(popTxt);
+    map.setView(ll,19);
+  } else {
+    rMk.setLatLng(ll);
+    rMk.setPopupContent(popTxt);
+    var el = rMk._icon ? rMk._icon.querySelector('g') : null;
+    if(el) {
+      el.setAttribute('transform', 'rotate(' + (d.hdg||0) + ',14,14)');
+    } else {
+      rMk.setIcon(makeRobotIcon(d.hdg||0));
+    }
+  }
+  if(followRobot) map.setView(ll);
+  if(d.homeSet && !hMk) hMk=L.marker([d.homeLat,d.homeLng],{icon:hIco}).addTo(map).bindPopup('<b>HOME BASE</b>');
+  if(d.navigating && d.waypoints && d.waypoints[d.currentWP]){
+    var wp=d.waypoints[d.currentWP];
+    tgtLine.setLatLngs([[d.gpsLat,d.gpsLng],[wp.lat,wp.lng]]);
+  } else {
+    tgtLine.setLatLngs([]);
+  }
+}
+
+function updWP(wps,curWP,nav){
+  var currentHash = JSON.stringify(wps) + "_" + curWP + "_" + nav;
+  if(currentHash === lastWpHash) return;
+  lastWpHash = currentHash;
+
+  wpMk.forEach(function(m){if(map)map.removeLayer(m);}); wpMk=[];
+  var list=document.getElementById('wpl'); list.innerHTML='';
+  
+  var routePoints = [];
+  wps.forEach(function(wp){ routePoints.push([wp.lat, wp.lng]); });
+  if(wpRouteLine) wpRouteLine.setLatLngs(routePoints);
+
+  wps.forEach(function(wp,i){
+    var isA=(nav && i===curWP);
+    if(map){
+      var col=isA?'#ff9900':'#ff3355';
+      var ico=L.divIcon({html:'<div style="background:'+col+';color:#fff;border-radius:50%;width:20px;height:20px;text-align:center;line-height:20px;font-size:11px;font-weight:bold">'+(i+1)+'</div>',iconAnchor:[10,10]});
+      wpMk.push(L.marker([wp.lat,wp.lng],{icon:ico}).addTo(map).bindPopup('<b>WAYPOINT '+(i+1)+'</b><br>Lat: '+wp.lat.toFixed(5)+'<br>Lng: '+wp.lng.toFixed(5)));
+    }
+    var el=document.createElement('div');
+    el.className='wpi'+(isA?' aw':'');
+    el.innerHTML=(isA?'&#x25B6; ':'')+'WP'+(i+1)+': '+wp.lat.toFixed(5)+', '+wp.lng.toFixed(5)+'<span class="wpd" onclick="delWP('+i+')">&#x2715;</span>';
+    list.appendChild(el);
+  });
+}
+
+function generateSurveyGrid() {
+  if(currentLat === 0 && currentLng === 0) { alert("GPS Fix required!"); return; }
+  if(!confirm("Generate 5-Pass Lawnmower Bathymetric Survey Grid?")) return;
+
+  clearWPs();
+  var step = 0.0002;
+  var passLength = 0.0008;
+
+  for(var i=0; i<5; i++) {
+    var dLat = i * step;
+    if(i % 2 === 0) {
+      send({cmd: 'add_wp_coords', lat: currentLat + dLat, lng: currentLng});
+      send({cmd: 'add_wp_coords', lat: currentLat + dLat, lng: currentLng + passLength});
+    } else {
+      send({cmd: 'add_wp_coords', lat: currentLat + dLat, lng: currentLng + passLength});
+      send({cmd: 'add_wp_coords', lat: currentLat + dLat, lng: currentLng});
+    }
+  }
+}
+
+async function fetchMetOcean() {
+  if(currentLat === 0 && currentLng === 0) { alert("GPS Fix required to fetch weather!"); return; }
+  try {
+    var res = await fetch('https://marine-api.open-meteo.com/v1/marine?latitude='+currentLat+'&longitude='+currentLng+'&current=wave_height,wave_direction,swell_wave_height,swell_wave_direction');
+    var data = await res.json();
+    
+    var resWeather = await fetch('https://api.open-meteo.com/v1/forecast?latitude='+currentLat+'&longitude='+currentLng+'&current_weather=true');
+    var dataWeather = await resWeather.json();
+
+    if(dataWeather.current_weather) {
+      currentWindSpeed = dataWeather.current_weather.windspeed;
+      currentWindDir = dataWeather.current_weather.winddirection;
+      document.getElementById('metWind').textContent = currentWindSpeed + ' kts @ ' + currentWindDir + '\u00B0';
+    }
+    if(data && data.current) {
+      document.getElementById('metWave').textContent = (data.current.wave_height !== undefined ? data.current.wave_height.toFixed(1) : '--') + ' m';
+      document.getElementById('metSwell').textContent = (data.current.swell_wave_direction !== undefined ? data.current.swell_wave_direction : '--') + '\u00B0';
+    }
+    document.getElementById('metTide').textContent = 'UPDATED';
+  } catch(e) { console.log('MetOcean fetch failed:', e); }
+}
+
+function openWindy() {
+  if(currentLat === 0 && currentLng === 0) { alert("GPS Fix required to locate radar!"); return; }
+  var modal = document.getElementById('windyModal');
+  var iframe = document.getElementById('windyIframe');
+  iframe.src = 'https://embed.windy.com/embed2.html?lat=' + currentLat + '&lon=' + currentLng + '&detailLat=' + currentLat + '&detailLon=' + currentLng + '&width=650&height=450&zoom=10&level=surface&overlay=wind&product=ecmwf&menu=&message=&marker=&calendar=now&pressure=&type=map&location=coordinates&detail=&metricWind=kt&metricTemp=%C2%B0C&radarRange=-1';
+  modal.style.display = 'block';
+}
+
+function closeWindy() {
+  document.getElementById('windyModal').style.display = 'none';
+  document.getElementById('windyIframe').src = '';
+}
+
+function updateRunningLights(lat, lng) {
+  var hr = new Date().getHours();
+  var isNight = (hr < 6 || hr > 19);
+  document.getElementById('metLights').textContent = isNight ? 'AUTO (NIGHT / ACTIVE)' : 'AUTO (DAY / OFF)';
+}
+
+function exportSurveyCSV() {
+  if(!telemetryLog.length) { alert('No telemetry logged yet!'); return; }
+  var csv = 'Timestamp,Latitude,Longitude,VBat,Speed,RoughnessScore,RoughnessLabel,WindSpeedKts,WindDirDeg\n';
+  telemetryLog.forEach(function(r){
+    csv += r.time + ',' + r.lat + ',' + r.lng + ',' + r.vbat + ',' + r.speed + ',' +
+           r.roughness + ',' + r.roughnessLabel + ',' + r.windSpeed + ',' + r.windDir + '\n';
+  });
+  var blob = new Blob([csv], { type: 'text/csv' });
+  var url = window.URL.createObjectURL(blob);
+  var a = document.createElement('a');
+  a.setAttribute('href', url);
+  a.setAttribute('download', 'boat_survey_log.csv');
+  a.click();
+}
+
+function clearLog() {
+  telemetryLog = [];
+  alert('Survey telemetry log cleared.');
+}
+
+window.onload=function(){
+  initMap();
+  var jw=document.getElementById('jw'), jd=document.getElementById('jd'), jr;
+  
+  function gp(e){
+    jr=jw.getBoundingClientRect();
+    var cx=jr.left+jr.width/2, cy=jr.top+jr.height/2;
+    var ex=e.touches?e.touches[0].clientX:e.clientX;
+    var ey=e.touches?e.touches[0].clientY:e.clientY;
+    var dx=ex-cx, dy=ey-cy, mr=jr.width/2-22;
+    var dist=Math.sqrt(dx*dx+dy*dy);
+    if(dist>mr){dx=dx/dist*mr; dy=dy/dist*mr;}
+    return{dx:dx, dy:dy, mr:mr};
+  }
+  
+  function mv(pos){
+    jd.style.left=(pos.dx+jr.width/2-22)+'px';
+    jd.style.top=(pos.dy+jr.height/2-22)+'px';
+    jS.x=Math.round(pos.dx/pos.mr*100);
+    jS.y=Math.round(-pos.dy/pos.mr*100);
+  }
+  
+  function rst(){
+    jd.style.left='78px'; jd.style.top='78px';
+    jd.classList.remove('a');
+    jS={x:0, y:0}; jA=false;
+    send({cmd:'joy',x:0,y:0}); // immediate stop
+  }
+  
+  jw.addEventListener('mousedown',function(e){jA=true; jd.classList.add('a'); mv(gp(e));});
+  window.addEventListener('mousemove',function(e){if(jA)mv(gp(e));});
+  window.addEventListener('mouseup',function(){if(jA)rst();});
+  jw.addEventListener('touchstart',function(e){jA=true; jd.classList.add('a'); mv(gp(e));},{passive:true});
+  window.addEventListener('touchmove',function(e){if(jA)mv(gp(e));},{passive:true});
+  window.addEventListener('touchend',function(){if(jA)rst();});
+  
+  setInterval(function(){if(isMan)send({cmd:'joy',x:jS.x,y:jS.y});},100);
+
+  // Wind conditions auto-refresh every 10 minutes while a mission is active
+  setInterval(function(){
+    if(missionActive && currentLat!==0) fetchMetOcean();
+  },600000);
+
+  connect();
+};
+</script>
+</body>
+</html>
+)rawliteral";
+
+// ============================================================
+//  PROGMEM Flash Getters
+// ============================================================
+
+inline String getHTML() {
+    return String(FPSTR(HTML_CONTENT));
+}
+
+inline String getHtml()  { return getHTML(); }
+inline String get_html() { return getHTML(); }
+
+#endif // HTML_PAGE_H
