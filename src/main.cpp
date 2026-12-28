@@ -3,9 +3,9 @@
 // Tasks, highest priority first:
 //   control  25 Hz: navigation, heading PID, motors
 //   gps      reads the NEO-M9N
-//   ws       dashboard commands and telemetry
+//   httpd    dashboard page, commands and state
 //   imu      reads the BNO085
-//   loop     serves the dashboard page, serial console
+//   loop     serial log and console
 #include <Arduino.h>
 #include <esp_task_wdt.h>
 #include "app.h"
@@ -16,22 +16,25 @@ SemaphoreHandle_t appMutex;
 std::atomic<uint32_t> dashboardSeenMs{0};
 
 bool App::gpsValid() const { return fixCount && ageMs(fixMs) <= config::kGpsStaleMs; }
-bool App::headingValid() const {
-  return headingCount && ageMs(headingMs) <= config::kHeadingStaleMs && headingAccuracy > 0;
+bool App::headingFresh() const {
+  return headingCount && ageMs(headingMs) <= config::kHeadingStaleMs;
 }
+// The simulated boat moves along whatever heading the sensor gives, so true north, and with
+// it calibration, only matters with the real GPS.
+bool App::headingValid() const { return headingFresh() && (headingAccuracy > 0 || simulating); }
 
 const char* setSimulation(bool on) {
   if (on == app.simulating) return nullptr;
-  if (on && app.nav.state() != Navigator::State::Stopped) return "Stop the mission first";
+  if (on && app.nav.state() != Navigator::State::Stopped) return "Stop the motors first";
   if (on) {
     app.simBoat = SimBoat();
-    app.simBoat.p = {config::kSimCruiseMps, config::kSimSpeedUpS, config::kSimCurrentMps,
+    app.simBoat.p = {config::kCruiseMps, config::kSimSpeedUpS, config::kSimCurrentMps,
                      config::kSimCurrentTowardsDeg, config::kSimGpsErrorM};
     app.simBoat.rng.seed(esp_random());
     app.simBoat.pos = app.fixCount ? LatLng{app.fix.lat, app.fix.lng}
                                    : LatLng{config::kSimLat, config::kSimLng};
   } else {
-    app.nav.clearWaypoints();  // also stops; the real boat must never follow a simulated route
+    app.nav.clearRoute();  // also stops; the real boat must never follow a simulated route
   }
   // Nothing from one mode may be used in the other: positions, or the compass correction
   // learned from GPS course.
@@ -100,9 +103,11 @@ static void controlTask(void*) {
   for (;;) {
     vTaskDelayUntil(&wake, pdMS_TO_TICKS(config::kControlPeriodMs));
     const DriverStatus driver = motorsPoll();
-    const MotorCommand applied = motorsWrite(controlStep(config::kControlPeriodMs / 1000.0f, driver));
+    const MotorCommand wanted = controlStep(config::kControlPeriodMs / 1000.0f, driver);
+    const MotorCommand applied = motorsWrite(wanted);
     {
       Lock l;
+      app.wanted = wanted;
       app.motors = applied;
     }
     esp_task_wdt_reset();
@@ -111,6 +116,7 @@ static void controlTask(void*) {
 
 void setup() {
   motorsBegin();  // first, so ESCs see a stop signal as early as possible
+  Serial.setTxBufferSize(1024);  // so that logging doesn't wait for the port
   Serial.begin(115200);
   Serial.println("\nWaypoint boat");
   appMutex = xSemaphoreCreateMutex();
@@ -126,7 +132,7 @@ void setup() {
 }
 
 void loop() {
-  webHandleHttp();
   consolePoll();
-  delay(2);
+  logPoll();
+  delay(10);
 }

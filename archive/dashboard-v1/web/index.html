@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waypoint Boat</title>
+<link rel="stylesheet" href="/leaflet.css">
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;height:100dvh;font:15px/1.35 system-ui,sans-serif;color:#10212b;background:#fff}
+#status{padding:8px 12px;border-bottom:1px solid #c9d3d9}
+#line1,#sim{font-weight:600}
+#line3{font-weight:600}
+#line2,#motors{color:#465a66;font-variant-numeric:tabular-nums}
+.bad{color:#b3261e}
+#mapbox{flex:1;min-height:0;position:relative}
+#map{position:absolute;inset:0;background:#e3ebef}
+#stick{position:absolute;right:12px;bottom:28px;z-index:1000;width:128px;height:128px;border-radius:50%;background:#ffffffcc;border:2px solid #10212b;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+#knob{position:absolute;left:38px;top:38px;width:48px;height:48px;border-radius:50%;background:#1d5fa8;pointer-events:none}
+#buttons{display:flex;flex-wrap:wrap;gap:8px;padding:8px 12px}
+button{font:inherit;font-weight:600;min-height:48px;border:1px solid #8a9ba5;border-radius:8px;background:#fff;color:#10212b;cursor:pointer}
+button:disabled{opacity:.45}
+#start{flex:1;background:#17693a;border-color:#17693a;color:#fff}
+#extras{flex:1 0 100%;display:flex;gap:8px}
+#extras button{flex:1;min-height:44px}
+#record.on{color:#b3261e;border-color:#b3261e}
+#stop{flex:2;background:#b3261e;border-color:#b3261e;color:#fff}
+#list{max-height:24dvh;overflow-y:auto;margin:0;padding:0 12px 8px;list-style:none}
+#list li{display:flex;align-items:center;gap:8px;border-top:1px solid #dde4e8;font-variant-numeric:tabular-nums}
+#list li.active{background:#fff1d6;font-weight:600}
+#list span{flex:1}
+#list button{min-height:44px;min-width:44px;border:0;background:none;color:#b3261e}
+#empty{color:#465a66;padding:8px 0}
+#toast{position:fixed;left:12px;right:12px;top:92px;z-index:2000;padding:10px 12px;border-radius:8px;background:#10212b;color:#fff;text-align:center}
+#toast[hidden]{display:none}
+.wp{display:flex;align-items:center;justify-content:center;border-radius:50%;background:#1d5fa8;color:#fff;border:2px solid #fff;font-weight:700;font-size:13px}
+.wp.active{background:#d97a00}
+.home{background:#10212b}
+</style>
+</head>
+<body>
+<div id="status"><div id="sim" class="bad" hidden>SIMULATED GPS: motors are real</div><div id="line1">Connecting…</div><div id="line2">&nbsp;</div><div id="motors">&nbsp;</div><div id="line3" class="bad" role="alert" hidden></div></div>
+<div id="mapbox"><div id="map"></div><div id="stick" role="application" aria-label="Joystick: drag to drive, release to stop"><div id="knob"></div></div></div>
+<div id="buttons">
+  <button id="start">START</button>
+  <button id="stop">STOP</button>
+  <button id="centre">Centre</button>
+  <button id="clear">Clear</button>
+  <div id="extras"><button id="simulate">Simulate GPS</button><button id="record">Record log</button></div>
+</div>
+<ol id="list"></ol>
+<div id="toast" role="alert" hidden></div>
+<script src="/leaflet.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const LOST_MS = 3000, RECONNECT_MS = 2000, MIN_TAP_ZOOM = 14;
+let sock = null, connected = false, lastMsg = 0, last = null, routeKey = '', centred = false, simulated = false;
+
+// ---- Connection ----
+function connect() {
+  const s = sock = new WebSocket('ws://' + location.hostname + ':81/');
+  lastMsg = Date.now();
+  s.onopen = () => { if (s === sock) { lastMsg = Date.now(); connected = true; logEvent('connected'); showStatus(); } };
+  s.onclose = () => lost(s);
+  s.onmessage = e => {
+    if (s !== sock) return;
+    lastMsg = Date.now();
+    const m = JSON.parse(e.data);
+    if (m.type === 'error') { logEvent('refused: ' + m.message); toast(m.message); }
+    else if (m.type === 'telemetry') { last = m; logTelemetry(m); render(); }
+  };
+}
+function lost(s) {
+  if (s !== sock) return;
+  sock = null;
+  if (connected) logEvent('disconnected');
+  connected = false;
+  releaseStick();
+  showStatus();
+  setTimeout(connect, RECONNECT_MS);
+}
+// A phone that drops out of range gets no close event, so watch for silence.
+setInterval(() => {
+  if (sock && Date.now() - lastMsg > LOST_MS) { const s = sock; lost(s); s.close(); }
+}, 500);
+
+function send(msg) {
+  if (connected && sock.readyState === 1) {
+    sock.send(JSON.stringify(msg));
+    const { cmd, ...values } = msg;
+    logEvent([cmd, ...Object.values(values)].join(' '));
+  } else toast('Not connected to the boat');
+}
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').hidden = true, 3500);
+}
+
+// ---- Log. Recorded and saved by this browser from the telemetry it already receives. ----
+const LOG_COLUMNS = ['time', 'elapsed_s', 'event', 'state', 'waiting', 'gps_valid', 'gps_simulated', 'sats',
+  'lat', 'lng', 'speed_mps', 'course_deg', 'heading_valid', 'heading_deg', 'left_pwm', 'right_pwm',
+  'waypoint', 'waypoints', 'distance_m', 'bearing_deg', 'driver_problem'];
+let log = null, logStart = 0;  // log: CSV lines while recording, otherwise null
+const two = n => String(n).padStart(2, '0');
+const day = d => d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate());
+const clock = (d, sep) => [d.getHours(), d.getMinutes(), d.getSeconds()].map(two).join(sep);
+const csv = v => /[",\n]/.test(v = String(v ?? '')) ? '"' + v.replace(/"/g, '""') + '"' : v;
+const num = (v, digits) => v === undefined ? '' : v.toFixed(digits);
+function logRow(event, values = []) {
+  if (!log) return;
+  const d = new Date();
+  const time = day(d) + ' ' + clock(d, ':') + '.' + String(d.getMilliseconds()).padStart(3, '0');
+  const row = [time, ((d - logStart) / 1000).toFixed(2), event, ...values];
+  while (row.length < LOG_COLUMNS.length) row.push('');
+  log.push(row.map(csv).join(','));
+}
+const logEvent = text => logRow(text);
+function logTelemetry({ gps, heading, mission: m, motors, driver }) {
+  if (!log) return;
+  const position = gps.lat || gps.lng;
+  logRow('', [m.state, +m.waiting, +gps.valid, +gps.simulated, gps.sats,
+    position ? gps.lat.toFixed(7) : '', position ? gps.lng.toFixed(7) : '', num(gps.speed, 2), num(gps.course, 1),
+    +heading.valid, num(heading.deg, 1), num(motors.left, 1), num(motors.right, 1),
+    m.active === null ? '' : m.active + 1, m.waypoints.length, num(m.distance, 1), num(m.bearing, 1), driver.problem]);
+  showRecord();
+}
+function showRecord() {
+  const s = Math.floor((Date.now() - logStart) / 1000);
+  $('record').textContent = log ? 'Save log (' + Math.floor(s / 60) + ':' + two(s % 60) + ')' : 'Record log';
+  $('record').classList.toggle('on', !!log);
+}
+$('record').onclick = () => {
+  if (log) {
+    const start = new Date(logStart), a = document.createElement('a');
+    const url = a.href = URL.createObjectURL(new Blob([log.join('\n') + '\n'], { type: 'text/csv' }));
+    a.download = 'boat-log-' + day(start) + '-' + clock(start, '-') + '.csv';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    log = null;
+  } else {
+    log = [LOG_COLUMNS.join(',')];
+    logStart = Date.now();
+    // The route so far, so the log makes sense on its own.
+    if (last) last.mission.waypoints.forEach((p, i) => logEvent('waypoint ' + (i + 1) + ' ' + p.lat + ' ' + p.lng));
+  }
+  showRecord();
+};
+// Leaving the page would lose an unsaved log.
+addEventListener('beforeunload', e => { if (log) e.preventDefault(); });
+
+// ---- Map. Works without tiles: boat and route draw on the plain background. ----
+const map = L.map('map', { zoomControl: false, maxZoom: 21 }).setView([0, 0], 2);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  { maxZoom: 21, maxNativeZoom: 18, attribution: 'Imagery &copy; Esri' }).addTo(map);
+L.control.scale({ imperial: false }).addTo(map);
+const routeHalo = L.polyline([], { color: '#fff', weight: 6, interactive: false }).addTo(map);
+const routeLine = L.polyline([], { color: '#1d5fa8', weight: 3, interactive: false }).addTo(map);
+const wpLayer = L.layerGroup().addTo(map);
+const icon = (cls, text, size) =>
+  L.divIcon({ className: cls, html: text, iconSize: [size, size] });
+const boat = L.marker([0, 0], { interactive: false, zIndexOffset: 1000, icon: icon('',
+  '<svg viewBox="-16 -16 32 32" width="36" height="36"><path d="M0-14 9 12 0 7-9 12Z" fill="#ffd400" stroke="#10212b" stroke-width="2" stroke-linejoin="round"/></svg>', 36) });
+const home = L.marker([0, 0], { interactive: false, icon: icon('wp home', 'H', 26) });
+
+map.on('click', e => {
+  // Zoomed far out, one pixel is tens of metres or more.
+  if (map.getZoom() < MIN_TAP_ZOOM) return toast('Zoom in to place a waypoint');
+  const p = e.latlng.wrap();
+  send({ cmd: 'add_wp_coords', lat: p.lat, lng: p.lng });
+});
+
+// ---- Rendering ----
+function render() {
+  const { gps, heading, mission } = last;
+  if (gps.simulated !== simulated) { simulated = gps.simulated; centred = false; }
+  if (gps.lat || gps.lng) {
+    boat.setLatLng([gps.lat, gps.lng]).addTo(map).setOpacity(gps.valid ? 1 : .5);
+    boat.getElement().firstChild.style.transform = 'rotate(' + heading.deg + 'deg)';
+    if (!centred) { centred = true; map.setView([gps.lat, gps.lng], 18); }
+  } else boat.remove();
+  if (mission.home) home.setLatLng(mission.home).addTo(map);
+  else home.remove();
+  // Redraw the route only when it changes, so taps on the list aren't lost.
+  const key = JSON.stringify([mission.waypoints, mission.active]);
+  if (key !== routeKey) { routeKey = key; renderRoute(mission); }
+  showStatus();
+}
+function renderRoute({ waypoints, active }) {
+  routeHalo.setLatLngs(waypoints);
+  routeLine.setLatLngs(waypoints);
+  wpLayer.clearLayers();
+  $('list').replaceChildren();
+  waypoints.forEach((p, i) => {
+    const cls = i === active ? 'active' : '';
+    L.marker(p, { interactive: false, icon: icon('wp ' + cls, i + 1, 26) }).addTo(wpLayer);
+    const li = document.createElement('li'), text = document.createElement('span'),
+          del = document.createElement('button');
+    li.className = cls;
+    text.textContent = (i + 1) + '.  ' + p.lat.toFixed(6) + ', ' + p.lng.toFixed(6);
+    del.textContent = '✕';
+    del.setAttribute('aria-label', 'Delete waypoint ' + (i + 1));
+    del.onclick = () => send({ cmd: 'delete_waypoint', idx: i });
+    li.append(text, del);
+    $('list').append(li);
+  });
+  if (!waypoints.length) {
+    const li = document.createElement('li');
+    li.id = 'empty';
+    li.textContent = 'Tap the map to add a waypoint';
+    $('list').append(li);
+  }
+}
+// + is forward. Unknown while disconnected, so never show an old value.
+const percent = v => connected ? (Math.round(v) > 0 ? '+' : '') + Math.round(v) + '%' : '--';
+function showStatus() {
+  let text = 'Disconnected, reconnecting…', bad = true;
+  if (connected && !last) { text = 'Connected'; bad = false; }
+  else if (connected) {
+    const { gps, heading, mission: m } = last;
+    const dist = m.distance === undefined ? '' : ', ' + Math.round(m.distance) + ' m';
+    text = m.state === 'navigating' ? 'Navigating to waypoint ' + (m.active + 1) + ' of ' + m.waypoints.length + dist
+         : m.state === 'returning' ? 'Returning home' + dist
+         : m.state === 'manual' ? 'Manual control' : 'Stopped';
+    if (m.waiting) text += ' (waiting for ' + (gps.valid ? 'heading' : 'GPS') + ')';
+    bad = m.waiting;
+  }
+  $('line1').textContent = text;
+  $('line1').className = bad ? 'bad' : '';
+  if (last) {
+    const { gps, heading, driver, motors } = last;
+    $('motors').textContent = 'Motor PWM · Left ' + percent(motors.left) + ' · Right ' + percent(motors.right);
+    $('sim').hidden = !gps.simulated;
+    $('line3').hidden = !driver.problem;
+    if ($('line3').textContent !== (driver.problem || '')) $('line3').textContent = driver.problem || '';
+    $('line2').textContent = (connected ? 'Connected' : 'Last known')
+      + ' · GPS ' + (gps.valid ? 'fix' : 'no fix') + ', ' + gps.sats + ' sats'
+      + ' · Heading ' + (heading.valid ? Math.round(heading.deg) % 360 + '°' : '--')
+      + ' · ' + (gps.valid ? gps.speed.toFixed(1) + ' m/s' : '-- m/s');
+  }
+  $('start').disabled = $('simulate').disabled = !connected;
+  $('simulate').textContent = simulated ? 'Use real GPS' : 'Simulate GPS';
+}
+
+$('start').onclick = () => send({ cmd: 'start_nav' });
+$('stop').onclick = () => send({ cmd: 'stop_nav' });
+$('clear').onclick = () => { if (confirm('Delete all waypoints and stop the boat?')) send({ cmd: 'clear_waypoints' }); };
+$('simulate').onclick = () => {
+  if (confirm(simulated ? 'Use real GPS? This stops the boat and deletes the route.'
+                        : 'Simulate GPS? The motors will REALLY run while the position is simulated. Props off, or the boat tied up.'))
+    send({ cmd: 'set_simulation', on: !simulated });
+};
+// ---- Joystick: up is forward. Sends while held; the boat stops by itself if messages stop. ----
+const STICK_R = 40, STICK_DEAD = .12;
+let stickId = null, stick = { throttle: 0, turn: 0 };
+const sendStick = () => {
+  if (connected && sock.readyState === 1) sock.send(JSON.stringify({ cmd: 'joystick', ...stick }));
+};
+function moveStick(e) {
+  const b = $('stick').getBoundingClientRect();
+  let x = (e.clientX - b.left - b.width / 2) / STICK_R, y = (b.top + b.height / 2 - e.clientY) / STICK_R;
+  const r = Math.hypot(x, y);
+  if (r > 1) { x /= r; y /= r; }
+  $('knob').style.transform = `translate(${x * STICK_R}px,${-y * STICK_R}px)`;
+  stick = r < STICK_DEAD ? { throttle: 0, turn: 0 } : { throttle: +y.toFixed(3), turn: +x.toFixed(3) };
+}
+function releaseStick() {
+  if (stickId === null) return;
+  stickId = null;
+  stick = { throttle: 0, turn: 0 };
+  $('knob').style.transform = '';
+  sendStick();
+}
+$('stick').onpointerdown = e => {
+  if (stickId !== null) return;
+  if (!connected) return toast('Not connected to the boat');
+  e.preventDefault();
+  stickId = e.pointerId;
+  $('stick').setPointerCapture(e.pointerId);
+  stick = { throttle: 0, turn: 0 };
+  sendStick();  // centred first: the boat ignores the stick until it has seen this
+  moveStick(e);
+};
+$('stick').onpointermove = e => { if (e.pointerId === stickId) moveStick(e); };
+$('stick').onpointerup = $('stick').onpointercancel = $('stick').onlostpointercapture =
+  e => { if (e.pointerId === stickId) releaseStick(); };
+$('stick').oncontextmenu = e => e.preventDefault();
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseStick(); });
+setInterval(() => { if (stickId !== null) sendStick(); }, 100);
+
+$('centre').onclick = () => {
+  if (last && (last.gps.lat || last.gps.lng)) map.setView([last.gps.lat, last.gps.lng], Math.max(map.getZoom(), 17));
+  else toast('No boat position yet');
+};
+renderRoute({ waypoints: [], active: null });
+connect();
+</script>
+</body>
+</html>

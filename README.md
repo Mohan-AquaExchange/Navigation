@@ -4,10 +4,10 @@ Firmware for a two-motor boat that follows waypoints tapped on a map. It runs on
 dev board with a BNO085 heading sensor and a NEO-M9N GPS, and serves its own web dashboard, so a
 phone needs only a browser.
 
-- Follows up to 20 waypoints, turning on the spot at the start of each leg and steering with a PID
-- Drives home if it loses contact with the dashboard
+- Follows up to 150 waypoints, or covers a pond in parallel passes
+- Holds position, returns home, and drives home if it loses contact with the dashboard
 - Joystick for driving by hand
-- Simulated GPS for testing on a bench
+- Simulated GPS for testing on a bench, and logs saved as CSV
 - Supports a dual FSESC75100, servo-pulse ESCs, plain PWM drivers, or one motor on an HW-039
 
 > **Warning:** the motors can start as soon as a command arrives. Take the props off or tie the boat
@@ -49,8 +49,7 @@ USB cable.
 5. Open the dashboard address printed in the monitor. `http://boat.local` also works on most phones.
 
 The boat joins the configured network, or after 15 s starts its own (`WaypointBoat` unless changed in
-`secrets.h`, at `http://192.168.4.1`). Joining your phone's hotspot is the easiest way to have both
-the boat and map tiles; on the boat's own network some phones stop using mobile data.
+`secrets.h`, at `http://192.168.4.1`). The dashboard needs no internet, so either works.
 
 Before the boat goes in the water, work through [Before the first launch](#before-the-first-launch).
 
@@ -72,52 +71,88 @@ Mount the BNO085 flat, chip facing up. With its Y axis towards the bow, the moun
 
 ## Dashboard
 
-Tap the map to add a waypoint.
+The Aquabot console works without internet: the map is a plain grid with north up, showing the boat,
+its trail, the route and the pond edge.
 
-| Control | What it does |
+**First, set the home point:** Setup, then **Set home where the boat is now**. The boat keeps home,
+the route and its settings only until it restarts. Waypoints and the pond edge are kept in the
+browser.
+
+| Mode | What the boat does |
 | --- | --- |
-| START | Drives the route from the first waypoint. Needs a GPS fix, a reliable heading and a working motor driver. |
-| STOP | Stops the boat. The route is kept. |
-| Centre | Centres the map on the boat |
-| Clear | Stops the boat and deletes the route |
-| Simulate GPS / Use real GPS | Switches the GPS source, see below |
-| Joystick | Drives by hand, see below |
+| Manual | You drive with the joystick or arrow keys. Works without GPS or compass. |
+| Waypoints | Follows the points you tap on the map, up to 150. At the end it returns home, holds, or repeats the route, as you choose. |
+| Cover pond | Drives back and forth across the pond, 3 m from the edge, then returns home. Mark the edge in Setup first; the shape must not bend inwards. |
+| Hold | Stays at the point where you pressed it |
+| Return home | Drives straight home and stops |
 
-It also shows the GPS, heading and mission state, and the PWM % going to each motor. In HW-039 mode
-the one motor is the left motor; the right value is shown but drives nothing.
+**Stop motors**, or Esc on a keyboard, always stops the boat.
 
-The phone's browser downloads the satellite map tiles from Esri, so they need internet. Without it,
-the boat and route still appear on a plain background.
+**Not fitted yet:** the Payloads buttons do nothing except say so, and Battery shows a dash. The boat
+has no payload outputs or battery sensor, so there is no low-battery protection.
+
+The PWM table shows what navigation asks for (Desired) and what is sent to the motors (Actual). In
+HW-039 mode the one motor is the left motor; the right value drives nothing.
+
+**Cruise speed** is only as accurate as `kCruiseMps` in `config.h`, the boat's speed at 47 % PWM. It
+is a guess until you measure it on the water. Power is limited to 47 % whatever speed you ask for.
 
 ### Joystick
 
-Drag up for forward, down for reverse, sideways to turn; release to stop. Full travel is 47 % PWM
-(`kManualMax` in `navigator.h`). It needs neither GPS nor heading. Moving it during a mission ends the
-mission. The motors stop if the dashboard goes silent for 0.5 s, and STOP works even while the stick
-is held.
+Press **Manual**, then drag up for forward, down for reverse, sideways to turn; release to stop. Full
+travel is 47 % PWM (`kManualMax` in `navigator.h`). The motors stop if no joystick message arrives
+for 0.5 s, and STOP works even while the stick is held.
+
+### Logs
+
+Logging starts by itself when the page connects to the boat. **Download log** in the Log tab saves
+everything since then as a CSV file, which opens in Excel or Google Sheets. Logging carries on, so a
+later download holds the earlier rows too. The browser records what the boat already sends it, so
+this adds no work for the ESP32 and stores nothing on it.
+
+There are about four rows a second: time, state, GPS, heading, speed, distance off track, desired and
+actual motor PWM, waypoint and driver problem. Rows with text in the `event` column mark commands
+sent from this page and events such as a lost connection. Times come from the phone or laptop. The
+CSV does not include the serial log.
+
+**Download the log before you close or reload the page**, which deletes it without asking. Nothing is
+recorded while the phone is locked or the boat is out of WiFi range; a short loss of connection does
+not start a new log.
+
+### Serial log
+
+With the ESP32 on USB, `pio device monitor` shows a status line every second, and mode changes,
+dashboard commands, refusals, and GPS, compass and connection changes as they happen. Times are
+seconds since power-up. `kLogPeriodMs` in `config.h` sets how often the status line appears.
 
 ### Simulated GPS
 
-**Simulate GPS** replaces the GPS position with a simulated one. **The motors and the BNO085 heading
-stay real.** The commanded PWM drives a simulated boat along the real heading, with momentum, so the
-motors need not be connected. Turn the boat or the BNO085 by hand towards each waypoint.
+**Simulate GPS**, at the bottom of Setup, replaces the GPS position with a simulated one. **The motors
+and the BNO085 heading stay real.** The commanded PWM drives a simulated boat along the real heading,
+with momentum, so the motors need not be connected. The BNO085 must be connected, but it need not be
+calibrated. Turn the boat or the BNO085 by hand towards each
+waypoint.
 
 It starts at the last GPS position, or at `kSimLat`, `kSimLng` in `config.h` if there has been none.
-The other `kSim...` values set the speed, and optional water current and GPS error (both off). The
-cruise speed is a guess until it is measured on the water.
+The other `kSim...` values set the momentum, and optional water current and GPS error (both off).
 
-**Use real GPS** stops the boat and deletes the route. Simulation is always off after power-up.
+**Use real GPS** stops the boat and deletes the route and the pond edge. Simulation is always off
+after power-up.
 
 ## How it behaves
 
 - At the start of each leg the boat turns on the spot until it faces the waypoint, for 5 s at most,
-  then drives at 47 % power. It slows to 37 % within 6 m.
-- A waypoint counts as reached within 3 m. The boat stops after the last one.
-- Losing GPS for 2 s or heading for 0.5 s stops the motors; the mission resumes when both are back.
-- If no dashboard is heard for 5 s during a mission, the boat drives home. **Locking the phone or
-  switching apps can trigger this**, so keep the page open and the screen on.
-- Home is where START was first accepted after power-up, or after switching the GPS source.
-- Deleting a waypoint does not interrupt a return home. STOP, START, Clear or the joystick does.
+  then drives at the cruise speed. Within 6 m it uses 37 % power at most.
+- A waypoint counts as reached within 3 m. In Hold, the boat drives back once it is 6 m away.
+- Losing GPS for 2 s or heading for 0.5 s stops the motors; an automatic mode resumes when both are
+  back.
+- If no dashboard is heard for 5 s, the boat does what **If the connection drops** in Setup says:
+  return home (the default), hold, or finish the job. **Locking the phone or switching apps can
+  trigger this**, so keep the page open and the screen on.
+- **This includes Manual:** if the connection drops while Manual is selected, the boat drives home by
+  itself. Press Stop motors before you put the phone away.
+- If home is not set, it is set where a route is first started. With no home, the boat holds instead
+  of returning.
 - **Only `MOTOR_FSESC` detects motor faults.** In the other modes the boat cannot tell that a motor
   has failed.
 
@@ -127,14 +162,14 @@ cruise speed is a guess until it is measured on the water.
 
 1. Check each motor runs forward when it should. If one is backwards, set `kLeftReversed` or
    `kRightReversed` in `config.h`.
-2. Start a mission with the bow pointing left of the waypoint. The left motor must run forward and
+2. Start a route with the bow pointing left of the waypoint. The left motor must run forward and
    the right in reverse. If it is the other way round, the motors are swapped.
 3. Set the heading over the serial monitor. Both values are kept through a restart:
    - `set declination <deg>`: magnetic declination at the launch site, east positive.
    - `set mount <deg>`: added to the sensor's heading. Point the bow at a known true bearing, type
      `show`, and change it by the difference.
 4. Turn the boat through a few circles and tilts until `show` reports accuracy 2 or 3.
-   At accuracy 0 the heading is not used: START is refused, and a running mission pauses.
+   At accuracy 0 the heading is not used: routes are refused, and a running one pauses.
 
 `set kp|ki|kd <value>` changes the PID gains. The output is in % of full motor output per degree.
 
@@ -150,7 +185,7 @@ Do this in VESC Tool before first use, **with the props off**:
 4. **Set the command timeout to 0.5 s, with no braking on timeout, on both sides.** This is what
    stops the motors if the ESP32 or its cable fails; the boat firmware cannot do it.
 5. Set up the input for the mode you use, below.
-6. With a mission running on the bench, unplug the control cable and check that both motors stop.
+6. With a route running on the bench, unplug the control cable and check that both motors stop.
    In PWM mode, unplug each side's signal in turn.
 
 ### PWM mode (`MOTOR_FSESC_PWM`)
@@ -177,8 +212,8 @@ motors at 0 % duty, which brakes them, rather than letting them coast.
 Left side: CAN ID 1, UART control at 115200 baud. Right side: CAN ID 2. Check the two sides see each
 other over CAN; if not, wire CAN between them.
 
-START is refused until both sides answer. A fault, or no answer for 1 s, ends the mission; the
-dashboard shows the reason until the next START. A mission does not restart by itself.
+Driving is refused until both sides answer. A fault, or no answer for 1 s, stops the boat; the
+dashboard shows the reason until you drive again. A route does not restart by itself.
 
 ## Test programs
 
@@ -201,11 +236,13 @@ The unit tests run on the PC and need gcc: `pio test -e native`.
 | Upload fails, port busy | Close any open serial monitor |
 | Wrong port chosen | Set `upload_port` in `platformio.ini` |
 | No heading | Run the I2C scanner. If the BNO085 is missing, check its wiring and that PS0 and PS1 are at GND. |
-| START refused, "No reliable compass heading" | Turn the boat through circles and tilts until `show` reports accuracy above 0 |
-| START refused, "No GPS fix" | Move to open sky; check GPS TX goes to 16 and RX to 17. Or use Simulate GPS. |
+| Page says "Compass not calibrated" | Turn and tilt the boat in slow circles until the message goes. Not needed with simulated GPS. |
+| Page says "No compass data" | See "No heading" above |
+| Page says "No GPS fix" | Move to open sky; check GPS TX goes to 16 and RX to 17. Or use Simulate GPS. |
 | HW-039 motor does not move | R_EN and L_EN at VCC, motor supply on B+ and B-, common ground |
 | HW-039 motor turns one way only | The RPWM or LPWM wire for the missing direction |
-| Map is blank | The phone has no internet; navigation still works |
+| Start asks for a home point | Set it in Setup, or choose Hold position for the end of the route |
+| "No reliable compass heading" or "No GPS fix" during a job | The job goes on by itself when it is back |
 
 ## Code
 
@@ -214,9 +251,17 @@ The unit tests run on the PC and need gcc: `pio test -e native`.
 | `include/config.h` | Pins, motor driver choice, timing and simulation settings |
 | `lib/boatcore` | Navigation, PID, heading, GPS protocol and JSON commands; no hardware code |
 | `src` | Tasks, sensors, motors, web server, saved settings |
-| `web` | Dashboard page and Leaflet 1.9.4, compiled into the firmware |
+| `web` | Dashboard page, compiled into the firmware |
 | `tools` | Motor test and I2C scanner |
 | `test` | Unit tests and boat simulation |
+| `archive/dashboard-v1` | The first dashboard, with the satellite map, and the code it needs. `ABOUT.txt` says how to go back. |
 
-The dashboard page is served on port 80. Commands and telemetry are JSON over a WebSocket on port 81,
-defined in `lib/boatcore/src/protocol.h`; telemetry is sent every 250 ms.
+The page polls the boat over HTTP on port 80, four times a second, or ten while driving by hand:
+
+| Request | Answer |
+| --- | --- |
+| `GET /api` | The boat's state as JSON |
+| `POST /api` | Runs commands, one per line, then answers with the state. Needs the header `X-Aquabot: 1`. |
+| `GET /api/route` | The route on the boat |
+
+Commands and state are defined in `lib/boatcore/src/protocol.h`.

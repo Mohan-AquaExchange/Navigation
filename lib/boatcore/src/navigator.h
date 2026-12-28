@@ -1,4 +1,4 @@
-// Mission logic: waypoints, legs, return home. No hardware dependencies.
+// Driving modes: by hand, route, cover, hold and return home. No hardware dependencies.
 // Not thread-safe; the firmware guards it with a mutex.
 #pragma once
 #include <stdint.h>
@@ -18,56 +18,81 @@ struct NavInputs {
 
 class Navigator {
  public:
-  enum class State { Stopped, Navigating, Returning, Manual };
+  // The dashboard uses these numbers. Cover drives a route like Route, but always ends at home.
+  enum class State { Stopped, Manual, Route, Cover, Hold, Returning };
+  enum class AtEnd { Home, Hold, Loop };     // after the last waypoint
+  enum class IfLost { Home, Hold, Finish };  // no dashboard for kDashboardLostMs
 
-  static constexpr int kMaxWaypoints = 20;             // NAV-1
-  static constexpr float kArriveM = 3, kSlowM = 6;     // NAV-5
+  static constexpr int kMaxWaypoints = 150;            // NAV-1
+  static constexpr float kArriveM = 3, kSlowM = 6;     // NAV-5; Hold drives back from kSlowM
   static constexpr float kMaxTurnS = 5;                // NAV-3
   static constexpr float kFacingDeg = 5;
   static constexpr uint32_t kDashboardLostMs = 5000;   // NAV-9
-  static constexpr float kCruise = 47, kSlow = 37;     // % (MOT-6)
+  static constexpr float kCruise = 47, kSlow = 37;     // %, upper limits (MOT-6)
+  static constexpr float kMinCruise = 5;               // %
   static constexpr float kTurnGain = 0.75f, kMinTurn = 13;  // % per deg, %
-
   static constexpr float kManualMax = 47;              // %, joystick at full travel
-  static constexpr float kManualTimeoutS = 0.5f;       // no joystick message: stop
+  static constexpr float kManualTimeoutS = 0.5f;       // no joystick message: motors off
 
   // Commands return nullptr on success, or a message for the user.
-  const char* addWaypoint(LatLng p);
-  const char* deleteWaypoint(int idx);
-  void clearWaypoints();
-  void clearHome() { homeSet_ = false; }  // the next START sets it again
-  const char* start();
+  const char* setRoute(const LatLng* points, int count);  // ends a job that is running
+  void clearRoute();                                      // also stops
+  const char* startJob(bool cover);
+  const char* hold();
+  const char* returnHome();
+  const char* manual();
+  const char* setHome();
   void stop();
-  // Joystick, each -1..1: throttle + is forward, turn + is right. Takes over from a mission.
-  // Repeat it while the stick is held. After any stop, the stick must be centred (0, 0)
-  // before it works again, so STOP wins over a held stick.
-  const char* joystick(float throttle, float turn);
+  // Joystick, each -1..1: throttle + is forward, turn + is right. Ignored outside Manual,
+  // so STOP wins over a held stick. Repeat it while the stick is held.
+  const char* drive(float throttle, float turn);
+
+  void setCruise(float percent) { cruise_ = geo::clampf(percent, kMinCruise, kCruise); }
+  void setAtEnd(AtEnd v) { atEnd_ = v; }
+  void setIfLost(IfLost v) { ifLost_ = v; }
+  void clearHome() { homeSet_ = false; }
 
   // Call at a fixed rate; dt is the period in seconds.
   MotorCommand tick(const NavInputs& in, const PidGains& gains, float dt);
 
   State state() const { return state_; }
-  bool waiting() const { return waiting_; }  // mission active, GPS or heading lost
-  bool drivingForward() const { return missionActive() && !waiting_ && !turning_; }
-  bool missionActive() const { return state_ == State::Navigating || state_ == State::Returning; }
+  bool automatic() const { return state_ > State::Manual; }
+  bool onJob() const { return state_ == State::Route || state_ == State::Cover; }
+  bool waiting() const { return waiting_; }  // automatic, GPS or heading lost
+  bool resting() const { return state_ == State::Hold && resting_; }
+  bool drivingForward() const { return automatic() && !waiting_ && !turning_ && !resting(); }
   int count() const { return count_; }
   int active() const { return active_; }
   const LatLng& waypoint(int i) const { return wps_[i]; }
+  uint32_t routeVersion() const { return routeVersion_; }  // changes with every new route
   bool homeSet() const { return homeSet_; }
   LatLng home() const { return home_; }
+  AtEnd atEnd() const { return atEnd_; }
+  IfLost ifLost() const { return ifLost_; }
+  float cruise() const { return cruise_; }
   float distance() const { return distance_; }
   float bearing() const { return bearing_; }
+  float offTrack() const;  // m, + is right of the line. In Hold: distance from the point.
 
  private:
-  void beginLeg();
+  const char* notReady() const;
+  LatLng target() const;
+  void measure();
+  void beginLeg(LatLng from);
+  void beginHold();
+  void beginReturn();
+  void onDashboardLost();
 
   LatLng wps_[kMaxWaypoints];
   int count_ = 0, active_ = 0;
-  LatLng home_{0, 0};
+  uint32_t routeVersion_ = 0;
+  LatLng home_{0, 0}, hold_{0, 0}, from_{0, 0};
   bool homeSet_ = false;
   State state_ = State::Stopped;
-  bool waiting_ = false, turning_ = false;
-  bool stickLocked_ = true;
+  AtEnd atEnd_ = AtEnd::Home;
+  IfLost ifLost_ = IfLost::Home;
+  float cruise_ = kCruise;
+  bool waiting_ = false, turning_ = false, resting_ = false, lost_ = false;
   float throttle_ = 0, turn_ = 0, stickAge_ = 0;
   float turnTime_ = 0, distance_ = 0, bearing_ = 0;
   HeadingPid pid_;

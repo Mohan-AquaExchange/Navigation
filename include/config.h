@@ -41,8 +41,10 @@ constexpr uint8_t kGpsRx = 16, kGpsTx = 17;
 constexpr uint16_t kGpsPeriodMs = 100;     // 10 Hz (SEN-2 needs 5)
 constexpr uint32_t kGpsStaleMs = 2000;     // SEN-4
 
-// ---- Simulated GPS. Measure the first two on the water and put the real values here. ----
-constexpr float kSimCruiseMps = 1.4f;         // speed at 47 % PWM
+// ---- Boat speed. Measure it on the water: the dashboard's cruise speed depends on it. ----
+constexpr float kCruiseMps = 1.4f;            // m/s at 47 % PWM, the highest cruise power
+
+// ---- Simulated GPS ----
 constexpr float kSimSpeedUpS = 2.5f;          // s from rest to cruise speed; more with a heavy load
 constexpr float kSimCurrentMps = 0;           // water current or wind drift, e.g. 0.2f; 0 for none
 constexpr float kSimCurrentTowardsDeg = 90;   // direction it pushes the boat: 0 north, 90 east
@@ -55,7 +57,7 @@ constexpr float kDefaultDeclination = 0;  // deg, east positive
 constexpr float kDefaultMount = 0;        // deg
 
 // ---- Timing ----
+constexpr uint32_t kLogPeriodMs = 1000;       // status line on the serial port
 constexpr uint32_t kControlPeriodMs = 40;     // 25 Hz (PID-7)
-constexpr uint32_t kTelemetryPeriodMs = 250;  // WEB-3
 constexpr uint32_t kWifiTimeoutMs = 15000;    // then start the access point (WEB-2)
 }  // namespace config

@@ -2,6 +2,7 @@
 #pragma once
 #include <Arduino.h>
 #include <atomic>
+#include <string>
 #include "driver_status.h"
 #include "heading.h"
 #include "navigator.h"
@@ -27,6 +28,7 @@ struct App {
   uint32_t headingCount = 0;
   int headingAccuracy = 0;  // BNO085 calibration status, 0 (poor) to 3 (good)
 
+  MotorCommand wanted;      // %, what navigation or the joystick asks for
   MotorCommand motors;      // %, what the motors are really being given, + is forward
   // Simulated GPS: position comes from simBoat. Heading and motors stay real.
   // Always off after power-up.
@@ -37,6 +39,7 @@ struct App {
   char driverProblem[64] = "";  // current problem, or the one that ended the last mission
 
   bool gpsValid() const;
+  bool headingFresh() const;  // the BNO085 is sending, calibrated or not
   bool headingValid() const;
 };
 
@@ -63,7 +66,8 @@ MotorCommand motorsWrite(const MotorCommand& cmd);
 DriverStatus motorsPoll();                    // reads driver feedback, never blocks
 void gpsTask(void*);
 void imuTask(void*);
-void webBegin();       // joins WiFi or starts the access point, then starts the servers
-void webHandleHttp();
+void webBegin();       // joins WiFi or starts the access point, then starts the server
 void settingsLoad();
 void consolePoll();
+void logPoll();        // events and status on the serial port
+void logCommands(const std::string& body, const char* problem);

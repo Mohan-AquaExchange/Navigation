@@ -2,6 +2,9 @@
 #include <string>
 #include <string.h>
 #include <unity.h>
+#include <utility>
+#include <vector>
+#include "driver_status.h"
 #include "heading.h"
 #include "motor_math.h"
 #include "navigator.h"
@@ -25,6 +28,12 @@ struct Fixture {
   NavInputs in = at(O, 0);
   MotorCommand out;
   void tick(int n = 1) { while (n--) out = nav.tick(in, g, DT); }
+  // Points as metres north and east of O.
+  void route(std::vector<std::pair<double, double>> m) {
+    std::vector<LatLng> p;
+    for (auto& i : m) p.push_back(offset(O, i.first, i.second));
+    TEST_ASSERT_NULL(nav.setRoute(p.data(), (int)p.size()));
+  }
 };
 static void assertStopped(const MotorCommand& m) {
   TEST_ASSERT_EQUAL_FLOAT(0, m.left);
@@ -46,42 +55,47 @@ void test_geo() {
 
 void test_waypoint_validation() {
   Navigator n;
-  TEST_ASSERT_NOT_NULL(n.addWaypoint({91, 0}));
-  TEST_ASSERT_NOT_NULL(n.addWaypoint({0, 181}));
-  TEST_ASSERT_NOT_NULL(n.addWaypoint({0, 0}));
-  TEST_ASSERT_NOT_NULL(n.addWaypoint({NAN, 1}));
-  for (int i = 0; i < 20; i++) TEST_ASSERT_NULL(n.addWaypoint(O));
-  TEST_ASSERT_NOT_NULL(n.addWaypoint(O));
-  TEST_ASSERT_NOT_NULL(n.deleteWaypoint(20));
-  TEST_ASSERT_NOT_NULL(n.deleteWaypoint(-1));
-  TEST_ASSERT_EQUAL(20, n.count());
+  std::vector<LatLng> p(150, O);
+  TEST_ASSERT_NULL(n.setRoute(p.data(), 150));
+  const uint32_t version = n.routeVersion();
+  for (LatLng bad : {LatLng{91, 0}, LatLng{0, 181}, LatLng{0, 0}, LatLng{NAN, 1}}) {
+    p[149] = bad;
+    TEST_ASSERT_NOT_NULL(n.setRoute(p.data(), 150));
+  }
+  p.assign(151, O);
+  TEST_ASSERT_NOT_NULL(n.setRoute(p.data(), 151));
+  TEST_ASSERT_EQUAL(150, n.count());  // a refused route changes nothing
+  TEST_ASSERT_EQUAL(version, n.routeVersion());
+  n.clearRoute();
+  TEST_ASSERT_EQUAL(0, n.count());
+  TEST_ASSERT_TRUE(n.routeVersion() != version);
 }
 
 void test_start_conditions() {
   Fixture f;
   f.tick();
-  TEST_ASSERT_NOT_NULL(f.nav.start());  // no waypoint
-  f.nav.addWaypoint(offset(O, 50, 0));
+  TEST_ASSERT_NOT_NULL(f.nav.startJob(false));  // no waypoint
+  f.route({{50, 0}});
   f.in.gpsValid = false; f.tick();
-  TEST_ASSERT_NOT_NULL(f.nav.start());
+  TEST_ASSERT_NOT_NULL(f.nav.startJob(false));
   f.in.gpsValid = true; f.in.headingValid = false; f.tick();
-  TEST_ASSERT_NOT_NULL(f.nav.start());
+  TEST_ASSERT_NOT_NULL(f.nav.startJob(false));
   TEST_ASSERT_FALSE(f.nav.homeSet());
   f.in.headingValid = true; f.tick();
   assertStopped(f.out);
-  TEST_ASSERT_NULL(f.nav.start());
+  TEST_ASSERT_NULL(f.nav.startJob(false));
   TEST_ASSERT_TRUE(f.nav.homeSet());
   // Home stays where the first START was.
   f.nav.stop();
   f.in.pos = offset(O, 20, 0); f.tick();
-  f.nav.start();
+  f.nav.startJob(false);
   TEST_ASSERT_EQUAL_DOUBLE(O.lat, f.nav.home().lat);
 }
 
 void test_turn_direction_and_limits() {
   Fixture f;
-  f.nav.addWaypoint(offset(O, 0, 50));  // east: must turn right from north
-  f.tick(); f.nav.start(); f.tick();
+  f.route({{0, 50}});  // east: must turn right from north
+  f.tick(); f.nav.startJob(false); f.tick();
   TEST_ASSERT_EQUAL_FLOAT(37, f.out.left);
   TEST_ASSERT_EQUAL_FLOAT(-37, f.out.right);
   f.in.heading = 180; f.tick();  // now must turn left
@@ -93,73 +107,185 @@ void test_turn_direction_and_limits() {
 
 void test_straight_and_slow() {
   Fixture f;
-  f.nav.addWaypoint(offset(O, 50, 0));
-  f.in.heading = 4; f.tick(); f.nav.start(); f.tick();
+  f.route({{50, 0}});
+  f.in.heading = 4; f.tick(); f.nav.startJob(false); f.tick();
   TEST_ASSERT_EQUAL_FLOAT(47, f.out.left);
   TEST_ASSERT_EQUAL_FLOAT(47, f.out.right);
   f.in.pos = offset(O, 44.5, 0); f.tick();
   TEST_ASSERT_EQUAL_FLOAT(37, f.out.left);
   f.in.pos = offset(O, 47.5, 0); f.tick();
-  assertStopped(f.out);
-  TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
+  TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
 }
 
 void test_sensor_loss() {
   Fixture f;
-  f.nav.addWaypoint(offset(O, 50, 0));
-  f.tick(); f.nav.start(); f.tick();
+  f.route({{50, 0}});
+  f.tick(); f.nav.startJob(false); f.tick();
   f.in.gpsValid = false; f.tick();
   assertStopped(f.out);
-  TEST_ASSERT_TRUE(f.nav.waiting() && f.nav.state() == State::Navigating);
+  TEST_ASSERT_TRUE(f.nav.waiting() && f.nav.state() == State::Route);
   f.in.gpsValid = true; f.in.headingValid = false; f.tick();
   assertStopped(f.out);
   f.in.headingValid = true; f.tick();
   TEST_ASSERT_EQUAL_FLOAT(47, f.out.left);
 }
 
-void test_delete_active() {
+void test_new_route_ends_job() {
   Fixture f;
-  for (int i = 1; i <= 3; i++) f.nav.addWaypoint(offset(O, 50 * i, 0));
-  f.tick(); f.nav.start();
-  f.in.pos = offset(O, 50, 0); f.tick();
-  TEST_ASSERT_EQUAL(1, f.nav.active());
-  f.nav.deleteWaypoint(0);  // earlier one: same target
-  TEST_ASSERT_EQUAL(0, f.nav.active());
-  f.tick(); TEST_ASSERT_FLOAT_WITHIN(0.1, 50, f.nav.distance());
-  f.nav.deleteWaypoint(0);  // active: go to the next
-  f.tick(); TEST_ASSERT_FLOAT_WITHIN(0.1, 100, f.nav.distance());
-  f.nav.deleteWaypoint(0);  // none left
+  f.route({{50, 0}, {100, 0}});
+  f.tick(); f.nav.startJob(false); f.tick();
+  f.route({{0, 50}});
   f.tick(); assertStopped(f.out);
   TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
+  // On the way home it does not matter.
+  f.nav.returnHome(); f.route({{0, 60}});
+  TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
+}
+
+void test_route_end() {
+  using End = Navigator::AtEnd;
+  for (End end : {End::Home, End::Hold, End::Loop}) {
+    Fixture f;
+    f.nav.setAtEnd(end);
+    f.route({{50, 0}, {100, 0}});
+    f.tick(); f.nav.startJob(false); f.tick();
+    f.in.pos = offset(O, 50, 0); f.tick();
+    f.in.pos = offset(O, 99, 0); f.tick();
+    if (end == End::Home) {
+      TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
+      TEST_ASSERT_FLOAT_WITHIN(0.1, 180, f.nav.bearing());
+      TEST_ASSERT_TRUE(f.out.left != 0);  // no stop in between
+    } else if (end == End::Hold) {
+      TEST_ASSERT_TRUE(f.nav.state() == State::Hold);
+      assertStopped(f.out);
+    } else {
+      TEST_ASSERT_TRUE(f.nav.state() == State::Route);
+      TEST_ASSERT_EQUAL(0, f.nav.active());
+      TEST_ASSERT_TRUE(f.out.left != 0);
+    }
+  }
+  // Covering always ends at home.
+  Fixture c;
+  c.nav.setAtEnd(End::Loop);
+  c.route({{20, 0}});
+  c.tick(); c.nav.startJob(true); c.tick();
+  TEST_ASSERT_TRUE(c.nav.state() == State::Cover);
+  c.in.pos = offset(O, 20, 0); c.tick();
+  TEST_ASSERT_TRUE(c.nav.state() == State::Returning);
+  // Repeating a route whose points are all here must neither hang nor drive.
+  Fixture l;
+  l.nav.setAtEnd(End::Loop);
+  std::vector<LatLng> same(150, O);
+  l.nav.setRoute(same.data(), 150);
+  l.tick(); l.nav.startJob(false); l.tick(10);
+  assertStopped(l.out);
+  TEST_ASSERT_TRUE(l.nav.state() == State::Route);
+}
+
+void test_hold() {
+  Fixture f;
+  f.tick();
+  TEST_ASSERT_NULL(f.nav.hold());
+  f.tick(); assertStopped(f.out);
+  TEST_ASSERT_FALSE(f.nav.drivingForward());
+  f.in.pos = offset(O, -5, 0); f.tick(); assertStopped(f.out);  // small drift: leave it
+  f.in.pos = offset(O, -7, 0); f.tick();  // drifted south: drive back north
+  TEST_ASSERT_TRUE(f.out.left > 0 && f.out.right > 0);
+  TEST_ASSERT_FLOAT_WITHIN(0.05, 7, f.nav.offTrack());
+  f.in.pos = offset(O, -4, 0); f.tick(); TEST_ASSERT_TRUE(f.out.left > 0);
+  f.in.pos = offset(O, -2, 0); f.tick(); assertStopped(f.out);
+  f.in.pos = offset(O, -5, 0); f.tick(); assertStopped(f.out);  // resting again
+  TEST_ASSERT_TRUE(f.nav.state() == State::Hold);
+  f.in.pos = offset(O, -9, 0); f.in.gpsValid = false; f.tick(); assertStopped(f.out);
+  f.in.gpsValid = true; f.tick(); TEST_ASSERT_TRUE(f.out.left > 0);
+}
+
+void test_return_home() {
+  Fixture f;
+  f.tick();
+  TEST_ASSERT_NOT_NULL(f.nav.returnHome());  // not set
+  TEST_ASSERT_NULL(f.nav.setHome());
+  f.in.pos = offset(O, 30, 0); f.in.heading = 180; f.tick();
+  TEST_ASSERT_NULL(f.nav.returnHome());
+  f.tick(); TEST_ASSERT_TRUE(f.out.left > 0 && f.out.right > 0);
+  f.in.pos = offset(O, 2, 0); f.tick(); assertStopped(f.out);
+  TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
+  f.in.gpsValid = false; f.tick();
+  TEST_ASSERT_NOT_NULL(f.nav.setHome());
+  TEST_ASSERT_NOT_NULL(f.nav.returnHome());
+  TEST_ASSERT_NOT_NULL(f.nav.hold());
+}
+
+void test_cruise_and_off_track() {
+  Fixture f;
+  f.route({{50, 0}});
+  f.tick(); f.nav.startJob(false);
+  f.nav.setCruise(20); f.tick(); TEST_ASSERT_EQUAL_FLOAT(20, f.out.left);
+  f.nav.setCruise(90); f.tick(); TEST_ASSERT_EQUAL_FLOAT(47, f.out.left);  // MOT-6 limit
+  f.nav.setCruise(20);
+  f.in.pos = offset(O, 45, 0); f.tick(); TEST_ASSERT_EQUAL_FLOAT(20, f.out.left);  // never faster near the end
+  f.in.pos = offset(O, 20, 4); f.tick(); TEST_ASSERT_FLOAT_WITHIN(0.05, 4, f.nav.offTrack());
+  f.in.pos = offset(O, 20, -3); f.tick(); TEST_ASSERT_FLOAT_WITHIN(0.05, -3, f.nav.offTrack());
 }
 
 void test_dashboard_loss() {
   Fixture f;
-  f.nav.addWaypoint(offset(O, 100, 0));
-  f.tick(); f.nav.start();
+  f.route({{100, 0}});
+  f.tick(); f.nav.startJob(false);
   f.in.pos = offset(O, 40, 0);
   f.in.dashboardSilentMs = 4999; f.tick();
-  TEST_ASSERT_TRUE(f.nav.state() == State::Navigating);
+  TEST_ASSERT_TRUE(f.nav.state() == State::Route);
   f.in.dashboardSilentMs = 5000; f.tick();
   TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
   TEST_ASSERT_FLOAT_WITHIN(0.1, 180, f.nav.bearing());
   f.in.dashboardSilentMs = 0; f.tick();  // reconnect: keeps returning
   TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
-  f.nav.deleteWaypoint(0);
-  TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
-  f.nav.addWaypoint(offset(O, 100, 0));
   f.in.pos = offset(O, 2.5, 0); f.tick();
   assertStopped(f.out);
   TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
-  TEST_ASSERT_EQUAL(1, f.nav.count());
   // STOP and START both interrupt a return.
-  f.in.pos = offset(O, 40, 0); f.nav.start();
+  f.in.pos = offset(O, 40, 0); f.tick(); f.nav.startJob(false);
   f.in.dashboardSilentMs = 6000; f.tick();
   f.in.dashboardSilentMs = 0; f.tick();
-  TEST_ASSERT_NULL(f.nav.start());
-  TEST_ASSERT_TRUE(f.nav.state() == State::Navigating);
+  TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
+  TEST_ASSERT_NULL(f.nav.startJob(false));
+  TEST_ASSERT_TRUE(f.nav.state() == State::Route);
   f.nav.stop(); f.tick();
   assertStopped(f.out);
+}
+
+// The state after losing the dashboard, for each setting and starting state.
+static State afterLoss(State from, Navigator::IfLost setting, bool home, bool gps) {
+  Fixture f;
+  f.nav.setIfLost(setting);
+  f.route({{100, 0}});
+  f.tick();
+  if (from == State::Route) f.nav.startJob(false);
+  if (from == State::Cover) f.nav.startJob(true);
+  if (from == State::Hold) f.nav.hold();
+  if (from == State::Manual) f.nav.manual();
+  if (home) f.nav.setHome(); else f.nav.clearHome();
+  f.in.pos = offset(O, 40, 0);
+  f.in.gpsValid = gps;
+  f.tick();
+  f.in.dashboardSilentMs = 5000;
+  f.tick(3);
+  if (!gps || f.nav.resting()) assertStopped(f.out);
+  return f.nav.state();
+}
+void test_dashboard_loss_settings() {
+  using L = Navigator::IfLost;
+  for (State s : {State::Route, State::Cover, State::Hold, State::Manual}) {
+    TEST_ASSERT_TRUE(afterLoss(s, L::Home, true, true) == State::Returning);
+    TEST_ASSERT_TRUE(afterLoss(s, L::Home, false, true) == State::Hold);
+    TEST_ASSERT_TRUE(afterLoss(s, L::Hold, true, true) == State::Hold);
+    TEST_ASSERT_TRUE(afterLoss(s, L::Finish, true, true) == (s == State::Manual ? State::Hold : s));
+  }
+  for (L l : {L::Home, L::Hold, L::Finish}) {
+    TEST_ASSERT_TRUE(afterLoss(State::Stopped, l, true, true) == State::Stopped);
+    TEST_ASSERT_TRUE(afterLoss(State::Manual, l, true, false) == State::Stopped);
+  }
+  TEST_ASSERT_TRUE(afterLoss(State::Route, L::Home, true, false) == State::Returning);  // waits for GPS
 }
 
 void test_heading_quaternion() {
@@ -256,35 +382,73 @@ void test_ubx() {
   TEST_ASSERT_FALSE(p.takeAck());
 }
 
+static bool gSim;
 void test_protocol() {
   Fixture f; f.tick();
-  auto cmd = [&](const char* s) { return protocol::handleCommand(f.nav, s, strlen(s), [](bool on) -> const char* { return on ? "on" : "off"; }); };
-  TEST_ASSERT_EQUAL_STRING("on", cmd("{\"cmd\":\"set_simulation\",\"on\":true}"));
-  TEST_ASSERT_EQUAL_STRING("off", cmd("{\"cmd\":\"set_simulation\",\"on\":false}"));
-  TEST_ASSERT_EQUAL_STRING("Bad message", cmd("{\"cmd\":\"set_simulation\"}"));
-  TEST_ASSERT_NULL(cmd("{\"cmd\":\"joystick\",\"throttle\":0,\"turn\":0}"));
-  TEST_ASSERT_NOT_NULL(cmd("{\"cmd\":\"joystick\",\"throttle\":\"x\",\"turn\":0}"));
-  TEST_ASSERT_NULL(cmd("{\"cmd\":\"add_wp_coords\",\"lat\":12.9004,\"lng\":80.1}"));
-  TEST_ASSERT_NOT_NULL(cmd("{\"cmd\":\"add_wp_coords\",\"lat\":\"x\",\"lng\":80.1}"));
-  TEST_ASSERT_NOT_NULL(cmd("{\"cmd\":\"add_wp_coords\",\"lat\":12}"));
-  TEST_ASSERT_NOT_NULL(cmd("{\"cmd\":\"delete_waypoint\"}"));
-  TEST_ASSERT_NOT_NULL(cmd("{\"cmd\":\"delete_waypoint\",\"idx\":0.5}"));
-  TEST_ASSERT_NOT_NULL(cmd("{\"cmd\":\"nope\"}"));
-  TEST_ASSERT_NOT_NULL(cmd("{bad"));
-  TEST_ASSERT_NOT_NULL(cmd("[]"));
-  TEST_ASSERT_EQUAL(1, f.nav.count());
-  TEST_ASSERT_NULL(cmd("{\"cmd\":\"start_nav\"}"));
-  f.tick();
-  std::string out;
-  protocol::writeTelemetry(out, f.nav, GpsFix{true, false, 9, 12.9000001, 80.1}, true, 12, true, MotorCommand{47, -13.5f}, DriverStatus{}, "");
-  TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "\"motors\":{\"left\":47,\"right\":-13.5}"));
-  TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "\"state\":\"navigating\""));
-  TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "12.9000001"));
-  TEST_ASSERT_NOT_NULL(strstr(out.c_str(), "\"active\":0"));
-  TEST_ASSERT_NULL(cmd("{\"cmd\":\"stop_nav\"}"));
-  TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
-  TEST_ASSERT_NULL(cmd("{\"cmd\":\"clear_waypoints\"}"));
+  auto cmd = [&](std::string s) {
+    return protocol::handleCommands(f.nav, &s[0], 1.4f, [](bool on) -> const char* { gSim = on; return nullptr; });
+  };
+  auto state = [&](const char* message = nullptr) {
+    std::string out;
+    protocol::Status s;
+    s.fix = GpsFix{true, false, 9, 12.9000001, 80.1};
+    s.gpsValid = s.headingValid = true;
+    s.heading = 12;
+    s.wanted = f.out;
+    s.motors = {46.6f, -13.4f};
+    s.cruiseMps = 1.4f;
+    s.message = message;
+    protocol::writeState(out, f.nav, s);
+    return out;
+  };
+  auto has = [](const std::string& s, const char* part) { return s.find(part) != std::string::npos; };
+
+  TEST_ASSERT_NULL(cmd("sim 1")); TEST_ASSERT_TRUE(gSim);
+  TEST_ASSERT_NULL(cmd("sim 0")); TEST_ASSERT_FALSE(gSim);
+  TEST_ASSERT_NULL(cmd(""));
+  for (const char* bad : {"nope 1", "nope", "route ", "route x", "route 12", "route 12,", "route 12,80;x",
+                          "route 91,80", "route 12,80 13,80", "mode", "mode fly", "drive", "drive 1", "drive x,1",
+                          "drive 1,", "cruise x", "cruise -1", "cruise nan", "pay0 1", "{\"cmd\":\"stop\"}"})
+    TEST_ASSERT_NOT_NULL_MESSAGE(cmd(bad), bad);
   TEST_ASSERT_EQUAL(0, f.nav.count());
+  TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
+
+  // What the page sends for Start.
+  TEST_ASSERT_NULL(cmd("end hold\ncruise 0.7\nroute 12.9004000,80.1000000;12.9008000,80.1000000\nmode route"));
+  TEST_ASSERT_TRUE(f.nav.state() == State::Route);
+  TEST_ASSERT_TRUE(f.nav.atEnd() == Navigator::AtEnd::Hold);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 23.5, f.nav.cruise());
+  f.tick();
+  std::string out = state();
+  for (const char* part : {"\"m\":2", "\"wp\":0", "\"n\":2", "\"l\":47", "\"r\":-13", "\"la\":12.9000001", "\"cr\":0.7",
+                           "\"dv\":0.7", "\"end\":\"hold\"", "\"lost\":\"home\"", "\"p\":[0,0,0]", "\"hla\":12.9"})
+    TEST_ASSERT_TRUE_MESSAGE(has(out, part), part);
+  TEST_ASSERT_FALSE(has(out, "\"b\":") || has(out, "\"msg\"") || has(out, "\"e\":") || has(out, "\"iu\""));  // no battery sensor
+  TEST_ASSERT_TRUE(has(state("No \"x\""), "\"msg\":\"No \\\"x\\\"\""));
+  std::string route;
+  protocol::writeRoute(route, f.nav);
+  TEST_ASSERT_EQUAL_STRING("12.9004000,80.1000000;12.9008000,80.1000000", route.c_str());
+
+  // A bad route must not start the old one.
+  TEST_ASSERT_NULL(cmd("stop 1"));
+  TEST_ASSERT_NOT_NULL(cmd("route 12.9,x\nmode route"));
+  TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
+
+  TEST_ASSERT_NULL(cmd("lost go\nmode manual\ndrive 50,0")); f.tick();
+  TEST_ASSERT_EQUAL_FLOAT(23.5f, f.out.left);
+  TEST_ASSERT_TRUE(f.nav.ifLost() == Navigator::IfLost::Finish);
+  TEST_ASSERT_NULL(cmd("stop 1\ndrive 50,0")); f.tick(); assertStopped(f.out);
+  TEST_ASSERT_NULL(cmd("home here\nmode home"));
+  TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
+  TEST_ASSERT_NULL(cmd("mode idle"));
+
+  // The longest route fits the buffer, one more point does not go in.
+  std::string big = "route ";
+  for (int i = 0; i < 150; i++) big += (i ? ";" : "") + std::string("-12.9000000,-179.1000000");
+  TEST_ASSERT_TRUE(big.size() < protocol::kMaxBody);
+  TEST_ASSERT_NULL(cmd(big));
+  TEST_ASSERT_EQUAL(150, f.nav.count());
+  TEST_ASSERT_NOT_NULL(cmd(big + ";1,1"));
 }
 
 void test_vesc_frames() {
@@ -347,18 +511,18 @@ void test_ramp() {
 
 void test_driver_problem() {
   Fixture f;
-  f.nav.addWaypoint(offset(O, 100, 0));
+  f.route({{100, 0}});
   f.in.motorsOk = false; f.tick();
-  TEST_ASSERT_NOT_NULL(f.nav.start());
+  TEST_ASSERT_NOT_NULL(f.nav.startJob(false));
   f.in.motorsOk = true; f.tick();
-  TEST_ASSERT_NULL(f.nav.start());
+  TEST_ASSERT_NULL(f.nav.startJob(false));
   f.tick(); TEST_ASSERT_TRUE(f.out.left > 0);
   f.in.motorsOk = false; f.tick();
   assertStopped(f.out);
   f.in.motorsOk = true; f.tick();  // recovery does not restart the mission
   assertStopped(f.out);
   TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
-  f.nav.start();
+  f.nav.startJob(false);
   f.in.pos = offset(O, 50, 0); f.in.dashboardSilentMs = 6000; f.tick();
   TEST_ASSERT_TRUE(f.nav.state() == State::Returning);
   f.in.motorsOk = false; f.tick();
@@ -381,9 +545,8 @@ void test_driver_problem() {
 
 void test_no_stop_between_legs() {
   Fixture f;
-  f.nav.addWaypoint(offset(O, 20, 0));
-  f.nav.addWaypoint(offset(O, 60, 0));
-  f.tick(); f.nav.start(); f.tick();
+  f.route({{20, 0}, {60, 0}});
+  f.tick(); f.nav.startJob(false); f.tick();
   f.in.pos = offset(O, 18, 0); f.tick();
   TEST_ASSERT_EQUAL(1, f.nav.active());
   TEST_ASSERT_EQUAL_FLOAT(47, f.out.left);
@@ -395,7 +558,8 @@ static float simulate(float turnRate, double curN, double curE, float compassErr
   HeadingEstimator est;
   double n = 0, e = 0, v = 0, w = 0, hdg = 200;
   const double route[4][2] = {{40, 0}, {40, 30}, {0, 30}, {5, 5}};
-  for (auto& r : route) f.nav.addWaypoint(offset(O, r[0], r[1]));
+  f.route({{40, 0}, {40, 30}, {0, 30}, {5, 5}});
+  f.nav.setAtEnd(Navigator::AtEnd::Hold);
   int reached = 0, prev = 0;
   uint32_t rnd = 1;
   auto noise = [&] { rnd = rnd * 1664525 + 1013904223; return ((rnd >> 16) / 65535.0 - 0.5) * 1.0; };
@@ -409,12 +573,12 @@ static float simulate(float turnRate, double curN, double curE, float compassErr
     }
     f.in.heading = est.heading();
     f.tick();
-    if (i == 0) TEST_ASSERT_NULL(f.nav.start());
-    if (f.nav.active() != prev || f.nav.state() == State::Stopped) {
+    if (i == 0) TEST_ASSERT_NULL(f.nav.startJob(false));
+    if (f.nav.active() != prev || f.nav.state() == State::Hold) {
       TEST_ASSERT_TRUE(hypot(n - route[prev][0], e - route[prev][1]) < 4.0);
       prev = f.nav.active();
       reached++;
-      if (f.nav.state() == State::Stopped) break;
+      if (f.nav.state() == State::Hold) break;
     }
     v += (1.5 * (f.out.left + f.out.right) / 94 - v) * DT / 1.0;
     w += (turnRate * (f.out.left - f.out.right) / 74 - w) * DT / 0.4;
@@ -438,42 +602,42 @@ void test_joystick() {
   Fixture f;
   f.in.gpsValid = f.in.headingValid = false;  // neither is needed
   f.tick();
-  TEST_ASSERT_NULL(f.nav.joystick(1, 0));  // not centred yet: ignored
+  f.nav.drive(1, 0); f.tick(); assertStopped(f.out);  // not in Manual: ignored
+  TEST_ASSERT_NULL(f.nav.manual());
   f.tick(); assertStopped(f.out);
-  f.nav.joystick(0, 0);
-  f.nav.joystick(1, 0); f.tick();
-  TEST_ASSERT_TRUE(f.nav.state() == State::Manual);
+  f.nav.drive(1, 0); f.tick();
   TEST_ASSERT_EQUAL_FLOAT(47, f.out.left); TEST_ASSERT_EQUAL_FLOAT(47, f.out.right);
-  f.nav.joystick(-0.5f, 0); f.tick();
+  f.nav.drive(-0.5f, 0); f.tick();
   TEST_ASSERT_EQUAL_FLOAT(-23.5f, f.out.left);
-  f.nav.joystick(0, 1); f.tick();  // right: left motor forward, right motor back
+  f.nav.drive(0, 1); f.tick();  // right: left motor forward, right motor back
   TEST_ASSERT_EQUAL_FLOAT(47, f.out.left); TEST_ASSERT_EQUAL_FLOAT(-47, f.out.right);
-  f.nav.joystick(5, 5); f.tick();
+  f.nav.drive(5, 5); f.tick();
   TEST_ASSERT_EQUAL_FLOAT(47, f.out.left); TEST_ASSERT_EQUAL_FLOAT(0, f.out.right);
+  TEST_ASSERT_NOT_NULL(f.nav.drive(NAN, 0));
   f.tick(10); TEST_ASSERT_TRUE(f.out.left > 0);
   f.tick(4); assertStopped(f.out);  // silent for over 0.5 s
-  TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
-  // STOP beats a stick that is still held.
-  f.nav.joystick(0, 0); f.nav.joystick(1, 0); f.tick();
-  f.nav.stop();
-  f.nav.joystick(1, 0); f.tick(); assertStopped(f.out);
-  // Release stops at once.
-  f.nav.joystick(0, 0); f.nav.joystick(1, 0); f.tick();
-  f.nav.joystick(0, 0); f.tick(); assertStopped(f.out);
-  // Touching the stick leaves a mission alone; moving it takes over.
-  f.in = at(O, 0); f.tick();
-  f.nav.addWaypoint(offset(O, 50, 0));
-  TEST_ASSERT_NULL(f.nav.start());
-  f.nav.joystick(0, 0); f.tick();
-  TEST_ASSERT_TRUE(f.nav.state() == State::Navigating);
-  f.nav.joystick(0.5f, 0); f.tick();
   TEST_ASSERT_TRUE(f.nav.state() == State::Manual);
+  // STOP beats a stick that is still held.
+  f.nav.drive(1, 0); f.tick();
+  f.nav.stop();
+  f.nav.drive(1, 0); f.tick(); assertStopped(f.out);
+  TEST_ASSERT_TRUE(f.nav.state() == State::Stopped);
+  // Release stops at once, and Manual never starts with an old stick position.
+  f.nav.manual(); f.nav.drive(1, 0); f.tick();
+  f.nav.drive(0, 0); f.tick(); assertStopped(f.out);
+  f.nav.drive(1, 0); f.nav.manual(); f.tick(); assertStopped(f.out);
+  // Taking over from a job keeps the route.
+  f.in = at(O, 0); f.tick();
+  f.route({{50, 0}});
+  TEST_ASSERT_NULL(f.nav.startJob(false));
+  f.nav.drive(0.5f, 0); f.tick();
+  TEST_ASSERT_TRUE(f.nav.state() == State::Route);
+  f.nav.manual(); f.nav.drive(0.5f, 0); f.tick();
   TEST_ASSERT_FALSE(f.nav.drivingForward());
-  f.nav.joystick(0, 0); f.tick(); assertStopped(f.out);
   TEST_ASSERT_EQUAL(1, f.nav.count());
   // A driver fault stops manual driving too.
-  f.nav.joystick(1, 0); f.in.motorsOk = false; f.tick(); assertStopped(f.out);
-  f.nav.joystick(0, 0); TEST_ASSERT_NOT_NULL(f.nav.joystick(1, 0));
+  f.in.motorsOk = false; f.tick(); assertStopped(f.out);
+  TEST_ASSERT_NOT_NULL(f.nav.manual());
 }
 
 static double metres(LatLng a, LatLng b) { return geo::distanceM(a.lat, a.lng, b.lat, b.lng); }
@@ -568,16 +732,17 @@ void test_sim_mission() {
     GpsFix f = b.gps(0.1f);
     est.tick(compass, true, false, DT);
     nav.tick({true, {f.lat, f.lng}, true, est.heading(), 0}, g, DT);
-    nav.addWaypoint(wp);
-    TEST_ASSERT_NULL(nav.start());
-    for (int i = 1; i < 25 * 180 && nav.state() == State::Navigating; i++) {
+    nav.setRoute(&wp, 1);
+    nav.setAtEnd(Navigator::AtEnd::Hold);
+    TEST_ASSERT_NULL(nav.startJob(false));
+    for (int i = 1; i < 25 * 180 && nav.state() == State::Route; i++) {
       if (i % 3 == 0) { f = b.gps(3 * DT); est.onFix(f.speed, f.course, 3 * DT); }
       est.tick(compass, true, nav.drivingForward(), DT);
       const MotorCommand m = nav.tick({true, {f.lat, f.lng}, true, est.heading(), 0}, g, DT);
       compass = geo::wrap360(compass + (m.left - m.right) * 0.8f * DT);
       b.step(m, est.uncorrected(), DT);
     }
-    TEST_ASSERT_TRUE(nav.state() == State::Stopped);
+    TEST_ASSERT_TRUE(nav.state() == State::Hold);
     TEST_ASSERT_TRUE(metres(b.pos, wp) < 8);  // 3 m arrival radius plus GPS error
     TEST_ASSERT_TRUE(fabsf(est.correction()) < 20);
     est.reset();
@@ -593,8 +758,13 @@ int main() {
   RUN_TEST(test_turn_direction_and_limits);
   RUN_TEST(test_straight_and_slow);
   RUN_TEST(test_sensor_loss);
-  RUN_TEST(test_delete_active);
+  RUN_TEST(test_new_route_ends_job);
+  RUN_TEST(test_route_end);
+  RUN_TEST(test_hold);
+  RUN_TEST(test_return_home);
+  RUN_TEST(test_cruise_and_off_track);
   RUN_TEST(test_dashboard_loss);
+  RUN_TEST(test_dashboard_loss_settings);
   RUN_TEST(test_heading_quaternion);
   RUN_TEST(test_heading_correction);
   RUN_TEST(test_motor_math);

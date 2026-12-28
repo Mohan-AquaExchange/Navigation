@@ -1,0 +1,5 @@
+The first dashboard: satellite map, joystick, simulated GPS, CSV log.
+Archived on 28 December 2026, when the Aquabot console replaced it.
+
+These are the files that changed, in their original folders. To go back, copy the folders here
+over the project's, then delete ABOUT.txt from the project and build. PlatformIO ignores this folder.

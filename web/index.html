@@ -1,244 +1,199 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Waypoint Boat</title>
-<link rel="stylesheet" href="/leaflet.css">
+<html lang="en"><head><meta charset="utf-8"><title>Aquabot</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,">
 <style>
-*{box-sizing:border-box}
-html,body{height:100%;margin:0}
-body{display:flex;flex-direction:column;height:100dvh;font:15px/1.35 system-ui,sans-serif;color:#10212b;background:#fff}
-#status{padding:8px 12px;border-bottom:1px solid #c9d3d9}
-#line1,#sim{font-weight:600}
-#line3{font-weight:600}
-#line2,#motors{color:#465a66;font-variant-numeric:tabular-nums}
-.bad{color:#b3261e}
-#mapbox{flex:1;min-height:0;position:relative}
-#map{position:absolute;inset:0;background:#e3ebef}
-#stick{position:absolute;right:12px;bottom:28px;z-index:1000;width:128px;height:128px;border-radius:50%;background:#ffffffcc;border:2px solid #10212b;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
-#knob{position:absolute;left:38px;top:38px;width:48px;height:48px;border-radius:50%;background:#1d5fa8;pointer-events:none}
-#buttons{display:flex;flex-wrap:wrap;gap:8px;padding:8px 12px}
-button{font:inherit;font-weight:600;min-height:48px;border:1px solid #8a9ba5;border-radius:8px;background:#fff;color:#10212b;cursor:pointer}
-button:disabled{opacity:.45}
-#start{flex:1;background:#17693a;border-color:#17693a;color:#fff}
-#simulate{flex:1 0 100%;min-height:44px}
-#stop{flex:2;background:#b3261e;border-color:#b3261e;color:#fff}
-#list{max-height:24dvh;overflow-y:auto;margin:0;padding:0 12px 8px;list-style:none}
-#list li{display:flex;align-items:center;gap:8px;border-top:1px solid #dde4e8;font-variant-numeric:tabular-nums}
-#list li.active{background:#fff1d6;font-weight:600}
-#list span{flex:1}
-#list button{min-height:44px;min-width:44px;border:0;background:none;color:#b3261e}
-#empty{color:#465a66;padding:8px 0}
-#toast{position:fixed;left:12px;right:12px;top:92px;z-index:2000;padding:10px 12px;border-radius:8px;background:#10212b;color:#fff;text-align:center}
-#toast[hidden]{display:none}
-.wp{display:flex;align-items:center;justify-content:center;border-radius:50%;background:#1d5fa8;color:#fff;border:2px solid #fff;font-weight:700;font-size:13px}
-.wp.active{background:#d97a00}
-.home{background:#10212b}
-</style>
-</head>
-<body>
-<div id="status"><div id="sim" class="bad" hidden>SIMULATED GPS: motors are real</div><div id="line1">Connecting…</div><div id="line2">&nbsp;</div><div id="motors">&nbsp;</div><div id="line3" class="bad" role="alert" hidden></div></div>
-<div id="mapbox"><div id="map"></div><div id="stick" role="application" aria-label="Joystick: drag to drive, release to stop"><div id="knob"></div></div></div>
-<div id="buttons">
-  <button id="start">START</button>
-  <button id="stop">STOP</button>
-  <button id="centre">Centre</button>
-  <button id="clear">Clear</button>
-  <button id="simulate">Simulate GPS</button>
-</div>
-<ol id="list"></ol>
-<div id="toast" role="alert" hidden></div>
-<script src="/leaflet.js"></script>
+:root{color-scheme:light;--bg:#fff;--ink:#0c2529;--dim:#4b6468;--line:#d3dedd;--soft:#eaf2f1;--act:#0b5c66;--on:#fff;--land:#b5c288;--water:#14737f;--hd:#c79f00;--bad:#b3140d;--warn:#fff0b8}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1819;--ink:#e9f3f2;--dim:#9db4b5;--line:#2a3a3b;--soft:#1a2728;--act:#7fd6d6;--on:#06272b;--land:#263120;--water:#0c4650;--hd:#ffd91a;--bad:#ff9189;--warn:#4a3b05}}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 392px;overflow:hidden}
+header{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:6px 22px;padding:10px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:21px;margin:0 auto 0 0}h2{font-size:17px;margin:0 0 8px}
+header span{font-size:15px;color:var(--dim)}header b{color:var(--ink)}header .bad,header .bad b,.off{color:var(--bad)!important}
+button,select,input{font:inherit;color:inherit}
+button,select{min-height:44px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);cursor:pointer}
+button:disabled{opacity:.45}:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+.go,[aria-pressed=true]{background:var(--act);border-color:var(--act);color:var(--on);font-weight:600}
+#stop{background:#cf2018;border:0;color:#fff;font-size:19px;font-weight:700;min-height:52px;padding:0 24px}
+#box{position:relative;background:var(--water);overflow:hidden}
+#map{position:absolute;inset:0;width:100%;height:100%;touch-action:none}#map text{font:600 14px system-ui,sans-serif}
+#msg{position:absolute;left:12px;right:64px;top:12px;display:grid;gap:6px;justify-items:start;pointer-events:none}
+#msg p{margin:0;padding:7px 12px;border-radius:8px;background:var(--bg);font-weight:500}#msg #alert{background:#cf2018;color:#fff}#msg #toast,#msg #simmsg{background:var(--warn)}
+#zoom{position:absolute;right:12px;top:12px;display:grid;gap:6px}#zoom button{width:44px;padding:0}
+aside{grid-column:2;grid-row:2/4;border-left:1px solid var(--line);overflow-y:auto;padding:12px 16px 24px}
+#strip{display:grid;grid-template-columns:1.25fr 1fr;gap:0 28px;padding:12px 16px;border-top:1px solid var(--line)}
+section{padding:14px 0;border-top:1px solid var(--line)}section:first-child,#strip section{border:0;padding-top:0}
+.row{display:flex;flex-wrap:wrap;gap:8px}.row>button{flex:1 1 auto}
+#modes{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:12px}#modes button{grid-column:span 2;padding:0 4px}#modes button:nth-child(n+4){grid-column:span 3}
+.note{margin:0 0 10px;color:var(--dim);font-size:15px}
+label{display:grid;gap:4px;font-size:15px;margin-bottom:12px}input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--act)}output{float:right}
+#wps{list-style:none;margin:0 0 10px;padding:0;max-height:230px;overflow-y:auto}#wps li{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line)}#wps span{flex:1}#wps button{border:0;background:none;color:var(--dim)}
+#stick{width:190px;height:190px;margin:0 auto;border-radius:50%;background:var(--soft);border:1px solid var(--line);position:relative;touch-action:none}
+#knob{position:absolute;left:61px;top:61px;width:66px;height:66px;border-radius:50%;background:var(--act);pointer-events:none}
+.motion{display:grid;grid-template-columns:110px 1fr;gap:12px;align-items:center}#rose{width:110px}#rose text{font:600 15px system-ui;fill:var(--dim)}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th{font-weight:400;font-size:14px;color:var(--dim);text-align:right;padding:0}td{padding:1px 0;color:var(--dim);font-size:15px;white-space:nowrap}td+td{padding-left:8px;font-size:18px;text-align:right}td+td+td{color:var(--ink);font-weight:700}
+.k{display:inline-block;width:12px;height:5px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.mot,.load{display:grid;gap:8px;align-items:center;margin-bottom:8px;text-align:right;font-variant-numeric:tabular-nums}.mot{grid-template-columns:44px 1fr 56px 56px}.load{grid-template-columns:1fr 68px 104px}.mot>:first-child,.load>:first-child{text-align:left}.mot em{font-style:normal;color:var(--dim)}small{font-size:14px;color:var(--dim)}
+.bar{height:18px;border-radius:4px;background:var(--soft);position:relative;overflow:hidden}.bar i,.bar u{position:absolute;top:0;bottom:0;background:var(--act)}.bar u{width:4px;margin-left:-2px;background:#e0469a}.bar::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--dim)}
+.old{opacity:.45}#log{list-style:none;margin:0;padding:0;font-size:15px}#log li{padding:5px 0;border-bottom:1px solid var(--line)}
+#tabs{margin-bottom:14px}
+/* Laptop: map on the left, motion and motor power beside it, everything else along the bottom */
+@media(min-width:961px){body{grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 380px}
+#strip{grid-column:2;grid-row:2;display:block;border:0;border-left:1px solid var(--line);overflow-y:auto}#strip section+section{border-top:1px solid var(--line);padding-top:12px}
+aside{grid-column:1/-1;grid-row:3;border:0;border-top:1px solid var(--line);max-height:48vh;padding:12px 16px;display:grid;grid-template-columns:104px minmax(0,1fr);gap:0 24px;align-items:start}
+#tabs{flex-direction:column;margin:0}section,section:first-child{border:0;padding:0}
+#drive{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:0 32px}#drive>section:first-child{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 24px;align-items:start}
+#modes{grid-column:1/-1;grid-template-columns:repeat(5,1fr)}#modes button,#modes button:nth-child(n+4){grid-column:auto}#p-manual{grid-column:1/-1;display:flex;gap:24px;align-items:center;justify-content:center}#p-manual .note{width:220px}#stick{flex:none;margin:0}#wps{max-height:92px}
+#setup{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 24px}#hist{display:grid;grid-template-columns:300px minmax(0,1fr);gap:0 32px}#log{max-height:240px;overflow-y:auto}}
+@media(min-width:1200px){#drive>section:first-child{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}#p-route{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 24px;align-items:start}#p-route .note,#wps{grid-column:1}#p-route .row{grid-column:2;grid-row:1}#p-route label{grid-column:2;grid-row:2}}
+@media(min-width:961px) and (max-height:800px){header{padding:6px 16px}#stop{min-height:44px}#strip{padding:8px 16px}#strip section>small{display:none}#strip h2{margin:0}#strip section+section{padding-top:6px;margin-top:6px}#strip td{line-height:1.25}.mot{margin-bottom:2px}}
+@media(max-width:960px){html,body{height:auto}body{display:flex;flex-direction:column;overflow:visible;overflow-x:clip}
+header{position:sticky;top:0;z-index:5;background:var(--bg);gap:4px 14px;padding:8px 12px}header::before{content:"";order:2;flex-basis:100%}header span{order:3;font-size:14px}#stop{order:1}#box{height:min(76vw,52vh);flex:none}aside{border:0;overflow:visible}}
+@media(max-width:619px){#strip{order:1;grid-template-columns:minmax(0,1fr);gap:20px}.motion{grid-template-columns:92px 1fr}#rose{width:92px}}
+</style></head><body>
+<header><h1>Aquabot</h1><span id="hl">Link <b>waiting</b></span><span id="hg">GPS <b>–</b></span><span id="hb">Battery <b>–</b></span><button id="stop">Stop motors</button></header>
+<div id="box"><svg id="map" role="img" aria-label="Map with the boat, its trail and its route"><g id="base"></g><g id="plan"></g><path id="trail" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="2"/><g id="boat"></g></svg>
+<div id="msg"><p id="now">Connecting to the boat</p><p id="simmsg" hidden>Simulated GPS. The motors are real.</p><p id="alert" role="alert" hidden></p><p id="toast" role="status" hidden></p></div>
+<div id="zoom"><button id="zi" aria-label="Zoom in">+</button><button id="zo" aria-label="Zoom out">−</button><button id="zf">Fit</button></div></div>
+<div id="strip"><section><h2>Motion</h2><div class="motion"><svg id="rose" viewBox="0 0 148 148" role="img" aria-label="Compass"></svg><table><thead><tr><th></th><th>Desired</th><th>Actual</th></tr></thead><tbody id="mo"></tbody></table></div><small>Pointers show actual. Marks on the rim show desired.</small></section>
+<section><h2>Motor power (PWM)</h2><div id="mots"></div></section></div>
+<aside><div class="row" id="tabs"><button id="t-drive">Drive</button><button id="t-setup">Setup</button><button id="t-hist">Log</button></div>
+<div id="drive"><section><div id="modes"></div>
+<div id="p-manual"><p class="note" id="mh"></p><div id="stick"><div id="knob"></div></div></div>
+<div id="p-route"><p class="note">Tap the map to add a waypoint. Drag one to move it.</p><ol id="wps"></ol><div class="row" style="margin-bottom:12px"><button id="undo">Undo</button><button id="clear">Clear all</button></div>
+<label>When the route ends<select id="end"><option value="home">Return home</option><option value="hold">Hold position</option><option value="loop">Repeat the route</option></select></label></div>
+<div id="p-cover"><p class="note" id="ch"></p><label><span>Distance between passes <output id="gapo"></output></span><input type="range" id="gap" min="2" max="30" value="10"></label></div>
+<p class="note" id="p-hold">The boat stays at the point where you pressed Hold.</p><p class="note" id="p-home">The boat drives straight to the home point and stops its motors there.</p>
+<div id="p-go"><label><span>Desired cruise speed <output id="cruo"></output></span><input type="range" id="cru" min="0.2" max="1.5" step="0.05" value="0.7"></label><div class="row"><button class="go" id="start"></button></div></div></section>
+<section><h2>Payloads</h2><div id="pay"></div></section></div>
+<div id="setup"><section><h2>Home point</h2><p class="note" id="hh"></p><div class="row"><button id="sethome">Set home where the boat is now</button></div></section>
+<section><h2>Pond edge</h2><p class="note" id="ah"></p><div class="row"><button id="edit">Tap corners on the map</button><button id="corner">Add corner at the boat</button><button id="acl">Clear edge</button></div></section>
+<section><label>If the connection drops<select id="lost"><option value="home">Return home</option><option value="hold">Hold position</option><option value="go">Finish the job</option></select></label>
+<label>Speed unit<select id="unit"><option>m/s</option><option>km/h</option><option>kn</option></select></label></section>
+<section><h2>Simulated GPS</h2><p class="note">Tests the boat without a GPS fix. The motors and the compass stay real.</p><div class="row"><button id="sim"></button></div></section></div>
+<div id="hist"><section><p class="note">Everything since this page connected to the boat. Download it before you close or reload the page.</p><div class="row"><button id="record">Download log</button></div></section><ol id="log"></ol></div></aside>
 <script>
-const $ = id => document.getElementById(id);
-const LOST_MS = 3000, RECONNECT_MS = 2000, MIN_TAP_ZOOM = 14;
-let sock = null, connected = false, lastMsg = 0, last = null, routeKey = '', centred = false, simulated = false;
+{
+const $=i=>document.getElementById(i),R=Math.PI/180,wrap=a=>((a+540)%360+360)%360-180,clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),hyp=Math.hypot,n360=a=>(Math.round(a)%360+360)%360,ok=v=>v!==undefined;
+const NAME=['idle','manual','route','cover','hold','home'],MODES=[['manual','Manual'],['route','Waypoints'],['cover','Cover pond'],['hold','Hold'],['home','Return home']],PAY=['Feeder','Payload 2','Payload 3'],KM={'m/s':1,'km/h':3.6,kn:1.944};
+// T: last state from the boat. O: map origin. Points are [lat,lon].
+const CAL='Compass not calibrated. Turn and tilt the boat in a few slow circles.';
+let T=null,mode='idle',O=null,link=false,seen=0,wps=[],area=[],path=[],rv=0,past=[],trail=[],pane='route',tab='drive',editing=false,man=[0,0],simOn=false,keys=new Set,auto=true,sc=4,cx=0,cy=0,drag=null,logs=[],toastT;
+const P=p=>[(p[1]-O[1])*111320*Math.cos(O[0]*R),(p[0]-O[0])*110574],G=(x,y)=>[O[0]+y/110574,O[1]+x/(111320*Math.cos(O[0]*R))];
+const W=()=>$('box').clientWidth,H=()=>$('box').clientHeight,S=([x,y])=>[W()/2+(x-cx)*sc,H()/2-(y-cy)*sc],at=e=>{const r=$('map').getBoundingClientRect();return[cx+(e.clientX-r.left-W()/2)/sc,cy-(e.clientY-r.top-H()/2)/sc]};
+const dist=(a,b)=>{a=P(a);b=P(b);return hyp(a[0]-b[0],a[1]-b[1])},busy=()=>mode==='route'||mode==='cover'||mode==='home',boat=()=>T&&T.g&&ok(T.la)?[T.la,T.lo]:null,home=()=>T&&ok(T.hla)?[T.hla,T.hlo]:null;
+const say=t=>{logs.unshift(new Date().toLocaleTimeString()+'  '+t);logs.length=Math.min(logs.length,60);record(t);$('log').innerHTML=logs.map(l=>`<li>${l}</li>`).join('')};
+const toast=t=>{$('toast').textContent=t;$('toast').hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').hidden=true,4000)};
+const keep=()=>{try{localStorage.aquabot=JSON.stringify({wps,area,unit:$('unit').value,gap:$('gap').value,simOn})}catch{}};
 
-// ---- Connection ----
-function connect() {
-  const s = sock = new WebSocket('ws://' + location.hostname + ':81/');
-  lastMsg = Date.now();
-  s.onopen = () => { if (s === sock) { lastMsg = Date.now(); connected = true; showStatus(); } };
-  s.onclose = () => lost(s);
-  s.onmessage = e => {
-    if (s !== sock) return;
-    lastMsg = Date.now();
-    const m = JSON.parse(e.data);
-    if (m.type === 'error') toast(m.message);
-    else if (m.type === 'telemetry') { last = m; render(); }
-  };
-}
-function lost(s) {
-  if (s !== sock) return;
-  sock = null;
-  connected = false;
-  releaseStick();
-  showStatus();
-  setTimeout(connect, RECONNECT_MS);
-}
-// A phone that drops out of range gets no close event, so watch for silence.
-setInterval(() => {
-  if (sock && Date.now() - lastMsg > LOST_MS) { const s = sock; lost(s); s.close(); }
-}, 500);
+// Log: kept here from the first contact with the boat, so the boat does no extra work.
+const COLS=['time','elapsed_s','event','state','waiting','gps_valid','gps_simulated','sats','lat','lng','speed_mps','course_deg','heading_valid','heading_deg','want_heading_deg','want_speed_mps','off_track_m','left_pwm','right_pwm','want_left_pwm','want_right_pwm','waypoint','waypoints','driver_problem'];
+let rec=null,recStart=0,recSaid=0,recMode=-1;
+const p2=(n,w=2)=>String(n).padStart(w,'0'),day=d=>d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate()),clock=(d,s)=>[d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>p2(n)).join(s);
+const cell=v=>/[",\n]/.test(v=String(v??''))?'"'+v.replace(/"/g,'""')+'"':v;
+function record(event,row=[]){if(!rec)return;const d=new Date,a=[day(d)+' '+clock(d,':')+'.'+p2(d.getMilliseconds(),3),((d-recStart)/1000).toFixed(2),event,...row];while(a.length<COLS.length)a.push('');rec.push(a.map(cell).join())}
+function recordState(n){const now=Date.now();if(!rec||now-recSaid<200&&n.m===recMode)return;recSaid=now;recMode=n.m;const job=n.m===2||n.m===3;record('',[NAME[n.m],n.w,n.g,n.sim,n.s,n.la,n.lo,n.v,n.c,n.i,n.h,n.dh,n.dv,n.x,n.l,n.r,n.dl,n.dr,job?n.wp+1:'',n.n,n.e]);recordShow()}
+function recordShow(){const t=Math.floor((Date.now()-recStart)/1000);$('record').textContent=`Download log (${Math.floor(t/60)}:${p2(t%60)})`}
+function recordClick(){if(!rec)return toast('Nothing logged yet. Connect to the boat first.');const d=new Date,a=document.createElement('a'),url=a.href=URL.createObjectURL(new Blob([rec.join('\n')+'\n'],{type:'text/csv'}));a.download='boat-log-'+day(d)+'-'+clock(d,'-')+'.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000)}
 
-function send(msg) {
-  if (connected && sock.readyState === 1) sock.send(JSON.stringify(msg));
-  else toast('Not connected to the boat');
-}
-let toastTimer;
-function toast(text) {
-  $('toast').textContent = text;
-  $('toast').hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').hidden = true, 3500);
-}
+// Talking to the boat: one request at a time. A command goes out at once, and Stop is repeated until the boat has it.
+let Q={},stopping=false,flying=false,timer;
+const send=(k,v)=>{delete Q[k];Q[k]=v;if(!flying){clearTimeout(timer);poll()}};
+async function poll(){flying=true;const q=Q;Q={};if(mode==='manual'&&pane==='manual'&&!q.stop)q.drive=man.map(Math.round).join();
+ const k=Object.keys(q),c=new AbortController,to=setTimeout(()=>c.abort(),1500);
+ for(const i of k)if(i!=='drive')record('sent: '+i+' '+q[i]);
+ try{const r=await fetch('/api',k.length?{method:'POST',headers:{'X-Aquabot':'1'},body:k.map(i=>i+' '+q[i]).join('\n'),signal:c.signal}:{signal:c.signal});if(!r.ok)throw 0;if(q.stop)stopping=false;got(await r.json());
+  if(T.rv!==rv){const x=await(await fetch('/api/route',{signal:c.signal})).text();path=x?x.split(';').map(p=>p.split(',').map(Number)):[];rv=T.rv;if(!wps.length&&mode==='route')wps=path.slice();plan()}
+ }catch{if(q.stop)Q.stop=1;if(k.some(i=>i!=='stop'&&i!=='drive'))toast('Not sent. Check the connection and try again.')}
+ clearTimeout(to);flying=false;if(link&&Date.now()-seen>2000){link=false;man=[0,0];keys.clear();say('Connection lost');ui()}
+ show();timer=setTimeout(poll,Object.keys(Q).length||mode==='manual'?100:250)}
+function got(n){const o=T;T=n;seen=Date.now();if(!rec){rec=[COLS.join()];recStart=seen}if(!link){link=true;say('Connected to the boat')}if(n.msg){toast(n.msg);say(n.msg)}
+ // A route or pond edge marked on simulated positions must never be used by the real boat.
+ if(!!n.sim!==simOn){if(simOn){wps=[];area=[];past=[]}simOn=!!n.sim;trail=[];O=null;auto=true;say(simOn?'Simulated GPS on':'Real GPS on');keep();setTimeout(()=>{ui();plan()})}
+ recordState(n);
+ const m=NAME[n.m];if(m!==mode){mode=m;say({idle:'Motors off',manual:'Manual driving',route:'Following waypoints',cover:'Covering the pond',hold:'Holding position',home:'Returning home'}[m]);setTimeout(()=>{ui();plan()})}
+ if(o){if(o.wp!==n.wp)setTimeout(plan);if(o.g!==n.g)say(n.g?'GPS restored':'GPS lost');if(o.i!==n.i)say(n.i?'Compass restored':'Compass lost');if(n.e&&o.e!==n.e)say(n.e);n.p.forEach((v,i)=>{if(v!==o.p[i])say(PAY[i]+(v?' is on':' is off'))});if(''+o.dp!==''+n.dp||o.hla!==n.hla||o.lost!==n.lost||o.end!==n.end||o.cr!==n.cr)setTimeout(ui)}else setTimeout(()=>{$('cru').value=n.cr;$('lost').value=n.lost;$('end').value=n.end;ui()});
+ if(!O){O=boat()||home()||wps[0]||area[0]||null;if(O){fit();plan()}}
+ const b=boat();if(b&&O){const l=trail[trail.length-1];if(!l||dist(l,b)>.6){trail.push(b);if(trail.length>800)trail.shift();if(auto){const[x,y]=S(P(b));if(x<30||y<30||x>W()-30||y>H()-30)fit();plan()}else trailDraw()}}}
 
-// ---- Map. Works without tiles: boat and route draw on the plain background. ----
-const map = L.map('map', { zoomControl: false, maxZoom: 21 }).setView([0, 0], 2);
-L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-  { maxZoom: 21, maxNativeZoom: 18, attribution: 'Imagery &copy; Esri' }).addTo(map);
-L.control.scale({ imperial: false }).addTo(map);
-const routeHalo = L.polyline([], { color: '#fff', weight: 6, interactive: false }).addTo(map);
-const routeLine = L.polyline([], { color: '#1d5fa8', weight: 3, interactive: false }).addTo(map);
-const wpLayer = L.layerGroup().addTo(map);
-const icon = (cls, text, size) =>
-  L.divIcon({ className: cls, html: text, iconSize: [size, size] });
-const boat = L.marker([0, 0], { interactive: false, zIndexOffset: 1000, icon: icon('',
-  '<svg viewBox="-16 -16 32 32" width="36" height="36"><path d="M0-14 9 12 0 7-9 12Z" fill="#ffd400" stroke="#10212b" stroke-width="2" stroke-linejoin="round"/></svg>', 36) });
-const home = L.marker([0, 0], { interactive: false, icon: icon('wp home', 'H', 26) });
+function fit(){const a=[...wps,...area,...path,boat(),home()].filter(Boolean).map(P);auto=true;if(!a.length)return;const x=a.map(p=>p[0]),y=a.map(p=>p[1]),x0=Math.min(...x),x1=Math.max(...x),y0=Math.min(...y),y1=Math.max(...y);cx=(x0+x1)/2;cy=(y0+y1)/2;sc=clamp(Math.min((W()-90)/(x1-x0||1),(H()-110)/(y1-y0||1)),.02,12)}
+// Pond edge as half-planes. Works for shapes whose corners all point outwards.
+function edges(){if(area.length<3)return null;let a=area.map(P);if(a.reduce((s,p,i)=>{const q=a[(i+1)%a.length];return s+p[0]*q[1]-q[0]*p[1]},0)<0)a.reverse();const e=a.map((p,i)=>{const q=a[(i+1)%a.length],dx=q[0]-p[0],dy=q[1]-p[1],l=hyp(dx,dy)||1;return{p,x:-dy/l,y:dx/l}});
+ for(const k of e)for(const p of a)if((p[0]-k.p[0])*k.x+(p[1]-k.p[1])*k.y<-1)return null;return e}
+const inside=(e,p,m)=>e.every(k=>(p[0]-k.p[0])*k.x+(p[1]-k.p[1])*k.y>=m);
+function cover(){const e=O&&edges();if(!e)return[];const m=3,g=+$('gap').value,ys=area.map(p=>P(p)[1]),o=[];let f=false;for(let y=Math.min(...ys)+m;y<Math.max(...ys);y+=g){let a=-1e9,b=1e9;for(const k of e){const r=m-(y-k.p[1])*k.y;if(Math.abs(k.x)<1e-6){if(r>0)a=1e9;continue}const x=k.p[0]+r/k.x;k.x>0?a=Math.max(a,x):b=Math.min(b,x)}if(b-a<1)continue;const p=[G(a,y),G(b,y)];o.push(...(f?p.reverse():p));f=!f}return o}
 
-map.on('click', e => {
-  // Zoomed far out, one pixel is tens of metres or more.
-  if (map.getZoom() < MIN_TAP_ZOOM) return toast('Zoom in to place a waypoint');
-  const p = e.latlng.wrap();
-  send({ cmd: 'add_wp_coords', lat: p.lat, lng: p.lng });
-});
+const line=(a,d)=>a.length>1?`<polyline points="${a.map(p=>S(P(p)).join()).join(' ')}" fill="none" stroke="#fff" stroke-width="2.5" stroke-opacity=".85" ${d?'stroke-dasharray="7 6"':''}/>`:'';
+const trailDraw=()=>$('trail').setAttribute('d',O&&trail.length?'M'+trail.map(p=>S(P(p)).map(n=>n.toFixed(1)).join()).join('L'):'');
+function plan(){if(!O)return;const w=W(),h=H(),ed=area.map(p=>S(P(p)));let st=1;for(const s of[1,2,5,10,20,50,100,200,500,1000,2000,5000])if(s*sc<130)st=s;
+ let g='',x0=cx-w/2/sc,y0=cy-h/2/sc;for(let x=Math.ceil(x0/st)*st;x<x0+w/sc;x+=st)g+=`M${S([x,0])[0]},0v${h}`;for(let y=Math.ceil(y0/st)*st;y<y0+h/sc;y+=st)g+=`M0,${S([0,y])[1]}h${w}`;
+ if(area.length>2)$('box').style.background='var(--land)';else $('box').style.background='';
+ let b=(area.length>2?`<polygon points="${ed.map(p=>p.join()).join(' ')}" fill="var(--water)" stroke="#fff" stroke-opacity=".5" stroke-width="2"/>`:line(area))+`<path d="${g}" stroke="#fff" stroke-opacity=".13"/>`;
+ if(editing)b+=ed.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="7" fill="#e0469a" stroke="#fff" stroke-width="2"/>`).join('');
+ if(home()){const[x,y]=S(P(home()));b+=`<rect x="${x-11}" y="${y-11}" width="22" height="22" rx="4" fill="none" stroke="#fff" stroke-width="2"/><text x="${x}" y="${y+27}" fill="#fff" text-anchor="middle">Home</text>`}
+ $('base').innerHTML=b+`<g transform="translate(${w-20-st*sc} ${h-22})"><rect x="-10" y="-20" width="${st*sc+20}" height="32" rx="6" fill="var(--bg)"/><path d="M0,0v5h${st*sc}v-5" fill="none" stroke="var(--ink)" stroke-width="2"/><text x="${st*sc/2}" y="-2" text-anchor="middle" fill="var(--ink)">${st} m</text></g><text x="14" y="${h-14}" fill="#fff" stroke="#0c2529" stroke-width="3" paint-order="stroke">North is up</text>`;
+ const act=mode==='route'||mode==='cover',cov=mode==='cover'||!act&&pane==='cover',p=act?path:cov?cover():wps;
+ $('plan').innerHTML=(mode==='home'&&home()&&boat()?line([boat(),home()]):line(p,!act))+(cov?'':p.map((q,i)=>{const[x,y]=S(P(q)),c=act&&i===T.wp;return`<g data-i="${i}"><circle cx="${x}" cy="${y}" r="22" fill="transparent"/><circle cx="${x}" cy="${y}" r="13" fill="${c?'#ffd91a':'#fff'}"/><text x="${x}" y="${y+5}" text-anchor="middle" fill="#0c2529" pointer-events="none">${i+1}</text></g>`}).join(''));trailDraw()}
 
-// ---- Rendering ----
-function render() {
-  const { gps, heading, mission } = last;
-  if (gps.simulated !== simulated) { simulated = gps.simulated; centred = false; }
-  if (gps.lat || gps.lng) {
-    boat.setLatLng([gps.lat, gps.lng]).addTo(map).setOpacity(gps.valid ? 1 : .5);
-    boat.getElement().firstChild.style.transform = 'rotate(' + heading.deg + 'deg)';
-    if (!centred) { centred = true; map.setView([gps.lat, gps.lng], 18); }
-  } else boat.remove();
-  if (mission.home) home.setLatLng(mission.home).addTo(map);
-  else home.remove();
-  // Redraw the route only when it changes, so taps on the list aren't lost.
-  const key = JSON.stringify([mission.waypoints, mission.active]);
-  if (key !== routeKey) { routeKey = key; renderRoute(mission); }
-  showStatus();
-}
-function renderRoute({ waypoints, active }) {
-  routeHalo.setLatLngs(waypoints);
-  routeLine.setLatLngs(waypoints);
-  wpLayer.clearLayers();
-  $('list').replaceChildren();
-  waypoints.forEach((p, i) => {
-    const cls = i === active ? 'active' : '';
-    L.marker(p, { interactive: false, icon: icon('wp ' + cls, i + 1, 26) }).addTo(wpLayer);
-    const li = document.createElement('li'), text = document.createElement('span'),
-          del = document.createElement('button');
-    li.className = cls;
-    text.textContent = (i + 1) + '.  ' + p.lat.toFixed(6) + ', ' + p.lng.toFixed(6);
-    del.textContent = '✕';
-    del.setAttribute('aria-label', 'Delete waypoint ' + (i + 1));
-    del.onclick = () => send({ cmd: 'delete_waypoint', idx: i });
-    li.append(text, del);
-    $('list').append(li);
-  });
-  if (!waypoints.length) {
-    const li = document.createElement('li');
-    li.id = 'empty';
-    li.textContent = 'Tap the map to add a waypoint';
-    $('list').append(li);
-  }
-}
-// + is forward. Unknown while disconnected, so never show an old value.
-const percent = v => connected ? (Math.round(v) > 0 ? '+' : '') + Math.round(v) + '%' : '--';
-function showStatus() {
-  let text = 'Disconnected, reconnecting…', bad = true;
-  if (connected && !last) { text = 'Connected'; bad = false; }
-  else if (connected) {
-    const { gps, heading, mission: m } = last;
-    const dist = m.distance === undefined ? '' : ', ' + Math.round(m.distance) + ' m';
-    text = m.state === 'navigating' ? 'Navigating to waypoint ' + (m.active + 1) + ' of ' + m.waypoints.length + dist
-         : m.state === 'returning' ? 'Returning home' + dist
-         : m.state === 'manual' ? 'Manual control' : 'Stopped';
-    if (m.waiting) text += ' (waiting for ' + (gps.valid ? 'heading' : 'GPS') + ')';
-    bad = m.waiting;
-  }
-  $('line1').textContent = text;
-  $('line1').className = bad ? 'bad' : '';
-  if (last) {
-    const { gps, heading, driver, motors } = last;
-    $('motors').textContent = 'Motor PWM · Left ' + percent(motors.left) + ' · Right ' + percent(motors.right);
-    $('sim').hidden = !gps.simulated;
-    $('line3').hidden = !driver.problem;
-    if ($('line3').textContent !== (driver.problem || '')) $('line3').textContent = driver.problem || '';
-    $('line2').textContent = (connected ? 'Connected' : 'Last known')
-      + ' · GPS ' + (gps.valid ? 'fix' : 'no fix') + ', ' + gps.sats + ' sats'
-      + ' · Heading ' + (heading.valid ? Math.round(heading.deg) % 360 + '°' : '--')
-      + ' · ' + (gps.valid ? gps.speed.toFixed(1) + ' m/s' : '-- m/s');
-  }
-  $('start').disabled = $('simulate').disabled = !connected;
-  $('simulate').textContent = simulated ? 'Use real GPS' : 'Simulate GPS';
-}
+function ui(){for(const t of['drive','setup','hist']){$('t-'+t).setAttribute('aria-pressed',tab===t);$(t).hidden=tab!==t}
+ $('modes').innerHTML=MODES.map(m=>`<button id="m-${m[0]}" aria-pressed="${pane===m[0]}">${m[1]}</button>`).join('');for(const m of MODES)$('p-'+m[0]).hidden=pane!==m[0];
+ const job=pane==='route'||pane==='cover',on=job&&mode===pane;$('p-go').hidden=pane==='manual';$('start').hidden=!job;$('start').textContent=on?'End this job and hold':pane==='route'?'Start route':'Start covering';
+ $('mh').textContent=mode==='manual'?'Let go to stop the motors. On a keyboard, use the arrow keys.':'Press Manual to take control.';
+ $('undo').disabled=on||!past.length;$('clear').disabled=on||!wps.length;$('gap').disabled=on;
+ $('wps').innerHTML=O?wps.map((p,i)=>{const q=i?wps[i-1]:home();return`<li><b>${i+1}</b><span>${q?Math.round(dist(p,q))+' m from '+(i?'point '+i:'home'):'Start'}</span><button data-del="${i}" ${on?'disabled':''} aria-label="Remove waypoint ${i+1}">Remove</button></li>`}).join(''):'';
+ const c=cover(),bad=O&&area.length>2&&!edges();$('ch').textContent=c.length?`${c.length/2} passes, about ${Math.round(c.reduce((s,p,i)=>i?s+dist(p,c[i-1]):0,0))} m, 3 m from the edge. Afterwards the boat returns home.`:'Mark the pond edge in Setup first.';
+ $('hh').textContent=home()?'Home is set. Set it again if you move to another place.':'Home is not set. The boat cannot return until you set it.';
+ $('ah').textContent=bad?'This shape bends inwards, so the boat cannot cover it. Clear it and mark a simpler shape.':area.length?area.length+' corners marked. Go round the pond in order.':'Mark at least 3 corners, in order round the pond.';
+ $('sim').textContent=simOn?'Use real GPS':'Simulate GPS';$('edit').setAttribute('aria-pressed',editing);$('edit').textContent=editing?'Done marking corners':'Tap corners on the map';
+ $('gapo').textContent=$('gap').value+' m';const u=$('unit').value;$('cruo').textContent=($('cru').value*KM[u]).toFixed(2)+' '+u;
+ $('pay').innerHTML='<div class="load"><b></b><small style="text-align:center">Desired</small><small>Actual</small></div>'+PAY.map((n,i)=>{const w=T&&T.dp[i];return`<div class="load"><b>${n}</b><button id="p${i}" data-pay="${i}" aria-pressed="${!!w}" aria-label="${n}, turn ${w?'off':'on'}">${w?'On':'Off'}</button><span id="s${i}"></span></div>`}).join('');show()}
 
-$('start').onclick = () => send({ cmd: 'start_nav' });
-$('stop').onclick = () => send({ cmd: 'stop_nav' });
-$('clear').onclick = () => { if (confirm('Delete all waypoints and stop the boat?')) send({ cmd: 'clear_waypoints' }); };
-$('simulate').onclick = () => {
-  if (confirm(simulated ? 'Use real GPS? This stops the boat and deletes the route.'
-                        : 'Simulate GPS? The motors will REALLY run while the position is simulated. Props off, or the boat tied up.'))
-    send({ cmd: 'set_simulation', on: !simulated });
-};
-// ---- Joystick: up is forward. Sends while held; the boat stops by itself if messages stop. ----
-const STICK_R = 40, STICK_DEAD = .12;
-let stickId = null, stick = { throttle: 0, turn: 0 };
-const sendStick = () => {
-  if (connected && sock.readyState === 1) sock.send(JSON.stringify({ cmd: 'joystick', ...stick }));
-};
-function moveStick(e) {
-  const b = $('stick').getBoundingClientRect();
-  let x = (e.clientX - b.left - b.width / 2) / STICK_R, y = (b.top + b.height / 2 - e.clientY) / STICK_R;
-  const r = Math.hypot(x, y);
-  if (r > 1) { x /= r; y /= r; }
-  $('knob').style.transform = `translate(${x * STICK_R}px,${-y * STICK_R}px)`;
-  stick = r < STICK_DEAD ? { throttle: 0, turn: 0 } : { throttle: +y.toFixed(3), turn: +x.toFixed(3) };
-}
-function releaseStick() {
-  if (stickId === null) return;
-  stickId = null;
-  stick = { throttle: 0, turn: 0 };
-  $('knob').style.transform = '';
-  sendStick();
-}
-$('stick').onpointerdown = e => {
-  if (stickId !== null) return;
-  if (!connected) return toast('Not connected to the boat');
-  e.preventDefault();
-  stickId = e.pointerId;
-  $('stick').setPointerCapture(e.pointerId);
-  stick = { throttle: 0, turn: 0 };
-  sendStick();  // centred first: the boat ignores the stick until it has seen this
-  moveStick(e);
-};
-$('stick').onpointermove = e => { if (e.pointerId === stickId) moveStick(e); };
-$('stick').onpointerup = $('stick').onpointercancel = $('stick').onlostpointercapture =
-  e => { if (e.pointerId === stickId) releaseStick(); };
-$('stick').oncontextmenu = e => e.preventDefault();
-document.addEventListener('visibilitychange', () => { if (document.hidden) releaseStick(); });
-setInterval(() => { if (stickId !== null) sendStick(); }, 100);
+function show(){const age=Math.round((Date.now()-seen)/1000);let al='';
+ $('hl').className=link?'':'bad';$('hl').lastChild.textContent=link?'good':T?'lost':'waiting';for(const s of $('strip').children)s.classList.toggle('old',!link);
+ if(!T)return;const g=T.g&&ok(T.la),c=T.i&&ok(T.h),low=ok(T.b)&&T.b<20,moving=ok(T.v)&&T.v>.1,cog=g&&moving&&ok(T.c)?T.c:undefined,dr=ok(cog)&&c?wrap(cog-T.h):undefined;
+ $('hg').className=g?'':'bad';$('hg').lastChild.textContent=g?T.s+' satellites':'no fix';$('hb').className=low?'bad':'';$('hb').lastChild.textContent=ok(T.b)?Math.round(T.b)+'%':'–';
+ if(!link)al=stopping?'Connection lost. Still trying to send Stop.':'Connection lost. '+{home:'The boat is set to return home.',hold:'The boat is set to hold position.',go:'The boat is set to finish its job.'}[T.lost];else if(T.e)al=T.e;else if(T.w)al=g&&T.iu?CAL:'Waiting for '+(g?'the compass':'GPS')+'. The boat goes on by itself when it is back.';else if(!g)al='No GPS fix. Only manual driving works.';else if(!c)al=T.iu?CAL:'No compass data. Only manual driving works.';else if(low)al='Battery low. New jobs are blocked.';
+ if($('alert').textContent!==al)$('alert').textContent=al;$('alert').hidden=!al;$('simmsg').hidden=!T.sim;
+ const goal=mode==='home'?home():path[T.wp],d=g&&goal&&O?Math.round(dist(boat(),goal))+' m to go':'';
+ $('now').textContent=!link?`Last known position, ${age} s ago`:{idle:'Motors off',manual:'Driving by hand',hold:'Holding position',route:`Waypoint ${T.wp+1} of ${T.n}, ${d}`,cover:`Covering pond, pass ${(T.wp>>1)+1} of ${T.n/2}, ${d}`,home:'Returning home, '+d}[mode];
+ if(g&&O){const[x,y]=S(P([T.la,T.lo]));$('boat').innerHTML=(ok(cog)?`<path d="M${x},${y}l${Math.sin(cog*R)*38},${-Math.cos(cog*R)*38}" stroke="#ff8fc8" stroke-width="4" stroke-linecap="round"/>`:'')+`<g transform="translate(${x} ${y}) rotate(${c?T.h:0})" opacity="${link?1:.5}"><path d="M0,-17C6,-10 8,-2 7,12H-7C-8,-2 -6,-10 0,-17Z" fill="#ffd91a" stroke="#0c2529" stroke-width="2"/><rect x="-3.5" y="-3" width="7" height="9" rx="2" fill="#0c2529"/></g>`}
+ const u=$('unit').value,dg=a=>ok(a)?n360(a)+'°':'–',sp=v=>ok(v)?(v*KM[u]).toFixed(2):'–',far=(a,b)=>ok(a)&&ok(b)&&Math.abs(wrap(a-b))>20,sd=(v,a,b)=>(v>0?a:b),
+ row=(l,w,a,o)=>`<tr><td>${l}</td><td>${w}</td><td class="${o?'off':''}">${a}</td></tr>`,k=c=>`<i class="k" style="background:${c}"></i>`,hd=c?T.h:undefined;
+ $('mo').innerHTML=row(k('var(--hd)')+'Heading',dg(T.dh),dg(hd),far(T.dh,hd))+row(k('#e0469a')+'Course',dg(T.dc),dg(cog),far(T.dc,cog))+row('Speed, '+u,sp(T.dv),g?sp(T.v):'–')+row(mode==='hold'?'From hold point':'Off track',ok(T.x)?'0 m':'–',ok(T.x)?Math.abs(T.x).toFixed(1)+' m'+(mode==='hold'?'':sd(T.x,' R',' L')):'–',Math.abs(T.x)>2)+row('Drift','',ok(dr)?Math.abs(Math.round(dr))+'°'+sd(dr,' R',' L'):'–');
+ const nd=(a,c,l)=>ok(a)?`<path d="M74,74L${74+Math.sin(a*R)*l},${74-Math.cos(a*R)*l}" stroke="${c}" stroke-width="6" stroke-linecap="round"/>`:'',rim=(a,c)=>ok(a)?`<path d="M74,3l-8,-1l8,15l8,-15z" transform="rotate(${a} 74 74)" fill="${c}" stroke="var(--ink)" stroke-width="1.5"/>`:'';
+ $('rose').innerHTML=`<circle cx="74" cy="74" r="70" fill="var(--soft)" stroke="var(--line)"/>${['N','E','S','W'].map((t,i)=>`<text x="${74+Math.sin(i*90*R)*52}" y="${79-Math.cos(i*90*R)*52}" text-anchor="middle">${t}</text>`).join('')}`+nd(cog,'#e0469a',44)+nd(hd,'var(--hd)',34)+rim(T.dc,'#e0469a')+rim(T.dh,'var(--hd)')+'<circle cx="74" cy="74" r="6" fill="var(--ink)"/>';
+ $('mots').innerHTML='<div class="mot"><small></small><small></small><small>Desired</small><small>Actual</small></div>'+[['Left',T.dl,T.l],['Right',T.dr,T.r]].map(([n,w,p])=>`<div class="mot"><span>${n}</span><div class="bar"><i style="left:${p<0?50+p/2:50}%;width:${Math.abs(p)/2}%"></i><u style="left:${clamp(50+w/2,1,99)}%"></u></div><em>${w}%</em><b>${p}%</b></div>`).join('');
+ PAY.forEach((n,i)=>$('s'+i).textContent=(T.p[i]?'On':'Off')+(!i&&ok(T.f)?', '+T.f.toFixed(2)+' kg':''))}
 
-$('centre').onclick = () => {
-  if (last && (last.gps.lat || last.gps.lng)) map.setView([last.gps.lat, last.gps.lng], Math.max(map.getZoom(), 17));
-  else toast('No boat position yet');
-};
-renderRoute({ waypoints: [], active: null });
-connect();
-</script>
-</body>
-</html>
+const ready=()=>{if(!link)toast('No connection to the boat.');else if(!T.g)toast('This needs a GPS fix.');else if(!T.i)toast(T.iu?CAL:'This needs the compass. It is not sending data.');else return true};
+function begin(){if(mode===pane)return send('mode','hold');if(!ready())return;if(ok(T.b)&&T.b<20)return toast('Battery is too low to start.');let p=pane==='route'?wps:cover();if(!p.length)return toast(pane==='route'?'Add at least one waypoint first.':'Mark the pond edge in Setup first.');if(p.length>T.max)return toast(`Too many points: ${p.length}. The boat can store ${T.max}.`);
+ if((pane==='cover'||$('end').value==='home')&&!home())return toast('Set the home point in Setup first.');
+ if(pane==='cover'&&dist(p[1],boat())<dist(p[0],boat())){p=p.slice();for(let i=0;i+1<p.length;i+=2)[p[i],p[i+1]]=[p[i+1],p[i]]}
+ Q.end=$('end').value;Q.cruise=$('cru').value;Q.route=p.map(q=>q[0].toFixed(7)+','+q[1].toFixed(7)).join(';');send('mode',pane)}
+function pick(m){if(m==='manual'){if(!link)return toast('No connection to the boat.');man=[0,0];send('mode',m)}else if(m==='hold'||m==='home'){if(!ready())return;if(m==='home'&&!home())return toast('Set the home point in Setup first.');Q.cruise=$('cru').value;send('mode',m)}else if(mode==='manual')send('mode','idle');pane=m;editing=false;ui();plan()}
+const halt=()=>{keys.clear();man=[0,0];Q={};stopping=true;send('stop',1);show()},mark=()=>{past.push(wps.slice());if(past.length>30)past.shift()},done=()=>{keep();ui();plan()};
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const i=b.id;
+ if(i==='stop')halt();else if(i.startsWith('m-'))pick(i.slice(2));else if(i.startsWith('t-')){tab=i.slice(2);if(tab!=='setup')editing=false;ui();plan();show()}
+ else if(i==='start')begin();else if(b.dataset.pay)link?send('pay'+b.dataset.pay,T.dp[b.dataset.pay]?0:1):toast('No connection to the boat.');
+ else if(b.dataset.del){mark();wps.splice(+b.dataset.del,1);done()}else if(i==='undo'){wps=past.pop();done()}else if(i==='clear'){mark();wps=[];done()}
+ else if(i==='sethome')boat()&&link?send('home','here'):toast('This needs a connection and a GPS fix.');else if(i==='edit'){editing=!editing;ui();plan()}else if(i==='corner'){boat()?(area.push(boat()),done()):toast('This needs a GPS fix.')}else if(i==='acl'){area=[];done()}
+ else if(i==='record')recordClick();else if(i==='sim'){if(!link)toast('No connection to the boat.');else if(confirm(simOn?'Use real GPS? This stops the boat and deletes the route and the pond edge.':'Simulate GPS? The motors will REALLY run while the position is simulated. Props off, or the boat tied up.'))send('sim',simOn?0:1)}
+ else if(i==='zf'){fit();plan();show()}else if(i==='zi'||i==='zo'){auto=false;sc=clamp(sc*(i==='zi'?1.5:1/1.5),.02,60);plan();show()}});
+$('map').addEventListener('wheel',e=>{e.preventDefault();auto=false;const a=at(e);sc=clamp(sc*(e.deltaY<0?1.15:1/1.15),.02,60);const b=at(e);cx+=a[0]-b[0];cy+=a[1]-b[1];plan();show()},{passive:false});
+const can=()=>pane==='route'&&tab==='drive'&&!busy();
+$('map').addEventListener('pointerdown',e=>{if(!O||drag)return;const g=can()&&e.target.closest('[data-i]');drag={x:e.clientX,y:e.clientY,cx,cy,i:g?+g.dataset.i:-1};if(g)mark();$('map').setPointerCapture(e.pointerId)});
+$('map').addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.on&&hyp(dx,dy)<6)return;drag.on=true;if(drag.i>=0){const p=at(e),k=edges();if(!k||inside(k,p,1))wps[drag.i]=G(...p)}else{auto=false;cx=drag.cx-dx/sc;cy=drag.cy+dy/sc}plan();show()});
+$('map').addEventListener('pointercancel',()=>drag=null);
+$('map').addEventListener('pointerup',e=>{const d=drag;drag=null;if(!d)return;if(d.on){if(d.i>=0)done();return}if(d.i>=0){past.pop();return}const p=at(e);
+ if(editing){area.push(G(...p));return done()}if(pane!=='route'||tab!=='drive')return;if(busy())return toast('End the current job to edit waypoints.');const k=edges();if(k&&!inside(k,p,1))return toast('That point is outside the pond edge.');mark();wps.push(G(...p));done()});
+const st=$('stick'),kn=(x,y)=>{$('knob').style.transform=`translate(${x*62}px,${y*62}px)`;man=[-y*100,x*60]};let held=false;
+const mv=e=>{const r=st.getBoundingClientRect(),x=(e.clientX-r.left-95)/62,y=(e.clientY-r.top-95)/62,l=Math.max(1,hyp(x,y));kn(x/l,y/l)};
+st.addEventListener('pointerdown',e=>{if(mode!=='manual')return toast('Press Manual to take control.');held=true;st.setPointerCapture(e.pointerId);mv(e)});st.addEventListener('pointermove',e=>held&&mv(e));for(const t of['pointerup','pointercancel'])st.addEventListener(t,()=>{held=false;kn(0,0)});
+const D={ArrowUp:[70,0],ArrowDown:[-50,0],ArrowLeft:[0,-35],ArrowRight:[0,35]},ks=()=>{man=[0,0];for(const k of keys){man[0]+=D[k][0];man[1]+=D[k][1]}},let0=()=>{keys.clear();held=false;kn(0,0)};
+addEventListener('keydown',e=>{if(e.key==='Escape')return halt();if(D[e.key]&&mode==='manual'&&!/INPUT|SELECT/.test(e.target.tagName)){e.preventDefault();keys.add(e.key);ks()}});addEventListener('keyup',e=>{if(keys.delete(e.key))ks()});addEventListener('blur',let0);document.addEventListener('visibilitychange',()=>document.hidden&&let0());
+$('gap').addEventListener('input',()=>done());$('cru').addEventListener('input',ui);$('cru').addEventListener('change',()=>link&&send('cruise',$('cru').value));$('unit').addEventListener('change',()=>{keep();ui();show()});
+for(const i of['lost','end'])$(i).addEventListener('change',()=>link?send(i,$(i).value):toast('No connection to the boat.'));
+try{const s=JSON.parse(localStorage.aquabot);wps=s.wps||[];area=s.area||[];simOn=!!s.simOn;$('unit').value=s.unit;$('gap').value=s.gap}catch{}
+addEventListener('resize',()=>{if(O&&auto)fit();plan();show()});ui();poll();
+}
+</script></body></html>

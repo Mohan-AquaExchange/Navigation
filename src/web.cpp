@@ -1,7 +1,8 @@
+// Serves the dashboard page, takes its commands and reports the boat's state over HTTP.
 #include <ESPmDNS.h>
-#include <WebServer.h>
-#include <WebSocketsServer.h>
 #include <WiFi.h>
+#include <esp_http_server.h>
+#include <string>
 #include "app.h"
 #include "config.h"
 #include "protocol.h"
@@ -13,86 +14,83 @@
 
 static_assert(sizeof(AP_PASSWORD) - 1 >= 8, "AP_PASSWORD needs at least 8 characters (WEB-6)");
 
-#define EMBEDDED(var, file)                                              \
-  extern const uint8_t var##_start[] asm("_binary_web_" file "_start");  \
-  extern const uint8_t var##_end[] asm("_binary_web_" file "_end");
-EMBEDDED(html, "index_html")
-EMBEDDED(leafletJs, "leaflet_js_gz")
-EMBEDDED(leafletCss, "leaflet_css_gz")
+extern const uint8_t pageStart[] asm("_binary_web_index_html_start");
+extern const uint8_t pageEnd[] asm("_binary_web_index_html_end");
 
 namespace {
-constexpr uint32_t kPingMs = 1000;
-constexpr uint32_t kQuietMs = 1500;  // stop sending telemetry to a client this silent
-constexpr uint32_t kDropMs = 5000;   // disconnect it
+uint32_t routeVersionBase;  // random, so a page left open notices that the boat restarted
 
-WebServer http(80);
-WebSocketsServer ws(81);
-uint32_t seenMs[WEBSOCKETS_SERVER_CLIENT_MAX];
-
-void onEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t len) {
-  switch (type) {
-    case WStype_CONNECTED:
-    case WStype_PONG:
-      seenMs[num] = dashboardSeenMs = millis();
-      break;
-    case WStype_DISCONNECTED:
-      // A clean close counts as connected until now; a dropped, silent client does not.
-      if (ageMs(seenMs[num]) < kQuietMs) dashboardSeenMs = millis();
-      break;
-    case WStype_TEXT: {
-      seenMs[num] = dashboardSeenMs = millis();
-      const char* error;
-      {
-        Lock l;
-        error = protocol::handleCommand(app.nav, (const char*)payload, len, setSimulation);
-      }
-      if (error) ws.sendTXT(num, String("{\"type\":\"error\",\"message\":\"") + error + "\"}");
-      break;
-    }
-    default: break;
-  }
+esp_err_t sendText(httpd_req_t* r, const char* type, const std::string& s) {
+  httpd_resp_set_type(r, type);
+  httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+  return httpd_resp_send(r, s.data(), s.size());
 }
 
-void sendTelemetry() {
-  String out;
+esp_err_t sendState(httpd_req_t* r, const char* message) {
+  std::string out;
+  out.reserve(640);
   {
     Lock l;
-    protocol::writeTelemetry(out, app.nav, app.fix, app.gpsValid(), app.heading.heading(),
-                             app.headingValid(), app.motors, app.driver, app.driverProblem);
+    protocol::Status s;
+    s.fix = app.fix;
+    s.gpsValid = app.gpsValid();
+    s.headingValid = app.headingValid();
+    s.headingUncalibrated = !s.headingValid && app.headingFresh();
+    s.heading = app.heading.heading();
+    s.wanted = app.wanted;
+    s.motors = app.motors;
+    s.driverProblem = app.driverProblem;
+    s.cruiseMps = config::kCruiseMps;
+    s.routeVersionBase = routeVersionBase;
+    s.message = message;
+    protocol::writeState(out, app.nav, s);
   }
-  // Writing to a phone that has gone out of range can block, so skip silent clients.
-  for (uint8_t i = 0; i < WEBSOCKETS_SERVER_CLIENT_MAX; i++)
-    if (ws.clientIsConnected(i) && ageMs(seenMs[i]) < kQuietMs) ws.sendTXT(i, out);
+  return sendText(r, "application/json", out);
 }
 
-// Separate from the page server, so a slow page download can't hold up STOP or
-// make the dashboard look disconnected.
-void wsTask(void*) {
-  uint32_t lastTelemetry = 0, lastPing = 0;
-  for (;;) {
-    ws.loop();
-    if (millis() - lastTelemetry >= config::kTelemetryPeriodMs) {
-      lastTelemetry = millis();
-      sendTelemetry();
-    }
-    if (millis() - lastPing >= kPingMs) {
-      lastPing = millis();
-      for (uint8_t i = 0; i < WEBSOCKETS_SERVER_CLIENT_MAX; i++) {
-        if (!ws.clientIsConnected(i)) continue;
-        if (ageMs(seenMs[i]) > kDropMs) ws.disconnect(i);
-        else ws.sendPing(i);
-      }
-    }
-    vTaskDelay(pdMS_TO_TICKS(5));
-  }
+esp_err_t onPage(httpd_req_t* r) {
+  httpd_resp_set_type(r, "text/html; charset=utf-8");
+  httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+  return httpd_resp_send(r, (const char*)pageStart, pageEnd - pageStart);
 }
 
-void serveGzip(const char* path, const char* type, const uint8_t* start, const uint8_t* end) {
-  http.on(path, [=]() {
-    http.sendHeader("Content-Encoding", "gzip");
-    http.sendHeader("Cache-Control", "max-age=604800");
-    http.send_P(200, type, (const char*)start, end - start);
-  });
+esp_err_t onState(httpd_req_t* r) {
+  dashboardSeenMs = millis();
+  return sendState(r, nullptr);
+}
+
+esp_err_t onRoute(httpd_req_t* r) {
+  dashboardSeenMs = millis();
+  std::string out;
+  out.reserve(protocol::kMaxBody);
+  {
+    Lock l;
+    protocol::writeRoute(out, app.nav);
+  }
+  return sendText(r, "text/plain", out);
+}
+
+esp_err_t onCommand(httpd_req_t* r) {
+  // Other websites can't send this header, so they can't drive the boat.
+  if (!httpd_req_get_hdr_value_len(r, "X-Aquabot"))
+    return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Missing header");
+  if (r->content_len > protocol::kMaxBody)
+    return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Too long");
+  std::string body(r->content_len, 0);
+  for (size_t got = 0; got < body.size();) {
+    const int n = httpd_req_recv(r, &body[got], body.size() - got);
+    if (n <= 0) return ESP_FAIL;  // incomplete: run none of it
+    got += n;
+  }
+  dashboardSeenMs = millis();
+  const std::string sent = body;  // running the commands changes body
+  const char* problem;
+  {
+    Lock l;
+    problem = protocol::handleCommands(app.nav, &body[0], config::kCruiseMps, setSimulation);
+  }
+  logCommands(sent, problem);
+  return sendState(r, problem);
 }
 
 void startWifi() {
@@ -125,17 +123,22 @@ void webBegin() {
   startWifi();
   if (MDNS.begin("boat")) MDNS.addService("http", "tcp", 80);  // http://boat.local
 
-  http.on("/", []() {
-    http.sendHeader("Cache-Control", "no-store");
-    http.send_P(200, "text/html; charset=utf-8", (const char*)html_start, html_end - html_start);
-  });
-  serveGzip("/leaflet.js", "application/javascript", leafletJs_start, leafletJs_end);
-  serveGzip("/leaflet.css", "text/css", leafletCss_start, leafletCss_end);
-  http.begin();
-
-  ws.begin();
-  ws.onEvent(onEvent);
-  xTaskCreatePinnedToCore(wsTask, "ws", 8192, nullptr, 2, nullptr, 1);
+  routeVersionBase = 1 + esp_random() % 1000000000;
+  httpd_config_t c = HTTPD_DEFAULT_CONFIG();
+  c.task_priority = 2;  // below control and GPS
+  c.core_id = 1;
+  c.stack_size = 8192;
+  c.lru_purge_enable = true;  // drop the oldest connection when all are in use
+  // A phone going out of range mid-message must not hold up STOP from another one for long.
+  c.recv_wait_timeout = c.send_wait_timeout = 2;
+  httpd_handle_t server = nullptr;
+  if (httpd_start(&server, &c) != ESP_OK) {
+    Serial.println("[WEB] Dashboard failed to start");
+    return;
+  }
+  const httpd_uri_t pages[] = {{"/", HTTP_GET, onPage, nullptr},
+                               {"/api", HTTP_GET, onState, nullptr},
+                               {"/api", HTTP_POST, onCommand, nullptr},
+                               {"/api/route", HTTP_GET, onRoute, nullptr}};
+  for (const auto& p : pages) httpd_register_uri_handler(server, &p);
 }
-
-void webHandleHttp() { http.handleClient(); }
